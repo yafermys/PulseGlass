@@ -1,6 +1,6 @@
 [package]
 name = "pulseglass"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 authors = ["yafermys", "misutesu-desu"]
 description = "Lightweight glassmorphic hardware monitor, OSD overlay strip, and system utility for Windows & Linux"
