@@ -317,6 +317,45 @@ pub fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
     disks
 }
 
+/// Fast, lightweight temperature-only refresh for already-discovered physical drives.
+/// Avoids probing non-existent PhysicalDrive indices and avoids re-querying static model/bus/length metadata.
+pub fn refresh_physical_disk_temps(disks: &mut [PhysicalDiskInfo]) {
+    for d in disks.iter_mut() {
+        let path = format!(r"\\.\PhysicalDrive{}", d.index);
+        let wide = to_wide(&path);
+        let h = unsafe {
+            let mut h = CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ_FLAG | GENERIC_WRITE_FLAG,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if h == INVALID_HANDLE_VALUE {
+                h = CreateFileW(
+                    wide.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                );
+            }
+            h
+        };
+        if h == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        if let Some(t) = query_storage_temp_prop10(h).or_else(|| query_nvme_temp_prop50(h)) {
+            d.temperature_c = Some(t);
+        }
+        unsafe { CloseHandle(h) };
+    }
+}
+
 // ============================================================================
 // 2. NVIDIA GPU DIRECT FFI (nvml.dll — ZERO subprocesses, live GPU Wattage!)
 // ============================================================================
@@ -703,6 +742,13 @@ impl PdhGpuReader {
         let adapters = enumerate_dxgi_adapters();
         let dgpu_adapter = adapters.iter().find(|a| !a.is_integrated).cloned();
         let igpu_adapter = adapters.iter().find(|a| a.is_integrated).cloned();
+        Self::try_new_with_adapters(dgpu_adapter, igpu_adapter)
+    }
+
+    pub fn try_new_with_adapters(
+        dgpu_adapter: Option<DxgiAdapterEntry>,
+        igpu_adapter: Option<DxgiAdapterEntry>,
+    ) -> Option<Self> {
 
         let w = to_wide("pdh.dll");
         unsafe {
@@ -917,19 +963,27 @@ pub fn query_d3dkmt_adapter_temp(luid_low: u32, luid_high: i32) -> Option<f32> {
     type FnClose = unsafe extern "system" fn(*const CloseAdapter) -> i32;
     type FnQuery = unsafe extern "system" fn(*mut QueryAdapterInfo) -> i32;
 
-    let w = to_wide("gdi32.dll");
-    unsafe {
-        let m = LoadLibraryW(w.as_ptr());
-        if m.is_null() {
-            return None;
-        }
-        let open_fn: FnOpen =
-            std::mem::transmute(GetProcAddress(m, b"D3DKMTOpenAdapterFromLuid\0".as_ptr())?);
-        let close_fn: FnClose =
-            std::mem::transmute(GetProcAddress(m, b"D3DKMTCloseAdapter\0".as_ptr())?);
-        let query_fn: FnQuery =
-            std::mem::transmute(GetProcAddress(m, b"D3DKMTQueryAdapterInfo\0".as_ptr())?);
+    static D3DKMT_FNS: std::sync::OnceLock<Option<(FnOpen, FnClose, FnQuery)>> =
+        std::sync::OnceLock::new();
 
+    let (open_fn, close_fn, query_fn) = (*D3DKMT_FNS.get_or_init(|| {
+        let w = to_wide("gdi32.dll");
+        unsafe {
+            let m = LoadLibraryW(w.as_ptr());
+            if m.is_null() {
+                return None;
+            }
+            let open_fn: FnOpen =
+                std::mem::transmute(GetProcAddress(m, b"D3DKMTOpenAdapterFromLuid\0".as_ptr())?);
+            let close_fn: FnClose =
+                std::mem::transmute(GetProcAddress(m, b"D3DKMTCloseAdapter\0".as_ptr())?);
+            let query_fn: FnQuery =
+                std::mem::transmute(GetProcAddress(m, b"D3DKMTQueryAdapterInfo\0".as_ptr())?);
+            Some((open_fn, close_fn, query_fn))
+        }
+    }))?;
+
+    unsafe {
         let mut open = OpenAdapterFromLuid {
             luid: Luid {
                 low: luid_low,

@@ -6,11 +6,14 @@ pub mod windows;
 use crate::installer::is_pawnio_installed;
 use crate::models::{HardwareSnapshot, ProcessItem};
 use crate::settings::AppSettings;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
+use sysinfo::{
+    CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
+    RefreshKind, System, UpdateKind,
+};
 
 pub struct TelemetryHandle {
     pub snapshot: Arc<RwLock<HardwareSnapshot>>,
@@ -69,9 +72,14 @@ fn run_worker(
     stop: Arc<AtomicBool>,
     ctx: egui::Context,
 ) {
-    let mut sys = System::new_all();
+    // Lightweight startup: ONLY CPU + RAM (skip full 300-process enumeration & env/cwd scan until Processes tab opens!)
+    let mut sys = System::new_with_specifics(
+        RefreshKind::new()
+            .with_cpu(CpuRefreshKind::everything())
+            .with_memory(MemoryRefreshKind::everything()),
+    );
     // Brief warmup so tick 1 immediately reports accurate CPU% instead of 0%
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(Duration::from_millis(160));
     let mut disks_sys = Disks::new_with_refreshed_list();
     let mut networks = Networks::new_with_refreshed_list();
 
@@ -95,6 +103,10 @@ fn run_worker(
     #[cfg(windows)]
     let mut pdh_gpu = windows::PdhGpuReader::try_new();
     #[cfg(windows)]
+    let cached_dxgi_dgpu = pdh_gpu.as_ref().and_then(|p| p.dgpu_adapter.clone());
+    #[cfg(windows)]
+    let cached_dxgi_igpu = pdh_gpu.as_ref().and_then(|p| p.igpu_adapter.clone());
+    #[cfg(windows)]
     let mut pending_pdh_gpu: Option<windows::PdhGpuReader> = None;
     #[cfg(windows)]
     let mut intel_igcl = windows::IntelIgclReader::try_new();
@@ -107,11 +119,15 @@ fn run_worker(
     #[cfg(windows)]
     let etw_fps = windows::EtwFpsMonitor::start();
     #[cfg(windows)]
-    let dwm_pid: Option<u32> = sys
-        .processes()
-        .iter()
-        .find(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case("dwm.exe"))
-        .map(|(pid, _)| pid.as_u32());
+    let dwm_pid: Option<u32> = {
+        // Lightweight one-shot name-only scan to identify dwm.exe PID without retaining a full process table
+        let mut tmp = System::new();
+        tmp.refresh_processes_specifics(ProcessesToUpdate::All, false, ProcessRefreshKind::new());
+        tmp.processes()
+            .iter()
+            .find(|(_, p)| p.name().to_string_lossy().eq_ignore_ascii_case("dwm.exe"))
+            .map(|(pid, _)| pid.as_u32())
+    };
     #[cfg(windows)]
     let pdh_thermal = windows::PdhThermalReader::try_new();
 
@@ -122,6 +138,8 @@ fn run_worker(
     let mut last_time = Instant::now();
     let mut cached_disks = Vec::new();
     let mut prev_proc_io: HashMap<u32, u64> = HashMap::new();
+    #[cfg(windows)]
+    let mut proc_exe_cache: HashMap<u32, String> = HashMap::new();
 
     while !stop.load(Ordering::Relaxed) {
         let loop_start = Instant::now();
@@ -223,12 +241,15 @@ fn run_worker(
                 snap.gpu = dg.clone();
             }
 
-            // Double-buffered PDH wildcard refresh every 15 ticks so newly launched games/apps
-            // are always captured by \GPU Engine(*) with ZERO 0%-flicker between samples.
+            // Double-buffered PDH wildcard refresh every 20 ticks reusing cached DXGI adapters
+            // (zero redundant COM enumeration, zero 0%-flicker, catches newly launched games/apps!)
             if let Some(fresh) = pending_pdh_gpu.take() {
                 pdh_gpu = Some(fresh);
-            } else if tick % 15 == 0 {
-                pending_pdh_gpu = windows::PdhGpuReader::try_new();
+            } else if tick % 20 == 0 {
+                pending_pdh_gpu = windows::PdhGpuReader::try_new_with_adapters(
+                    cached_dxgi_dgpu.clone(),
+                    cached_dxgi_igpu.clone(),
+                );
             }
 
             // Populate exact DXGI adapter info + live PDH GPU utilization & VRAM for BOTH dGPU and iGPU!
@@ -295,7 +316,15 @@ fn run_worker(
                         snap.igpu.temperature_c = s.temp_c;
                     }
                     snap.igpu.clock_mhz = s.clock_mhz;
-                    snap.igpu.power_watts = s.power_watts;
+                    // On monolithic Intel UHD/Iris CPUs, IGCL gpuEnergyCounter can reflect total package energy;
+                    // only expose IGCL wattage directly when it's a dedicated Intel GPU or plausible pure-iGPU draw.
+                    if !snap.igpu.is_integrated {
+                        snap.igpu.power_watts = s.power_watts;
+                    } else if let Some(w) = s.power_watts {
+                        if w <= 22.0 && snap.igpu.usage_percent > 3.0 {
+                            snap.igpu.power_watts = Some(w);
+                        }
+                    }
                 }
                 // On monolithic Intel/AMD CPUs where the iGPU sits on the exact same silicon die as the CPU
                 // and exposes no independent WDDM/IGCL thermistor, report the shared CPU/SoC Package Die temp!
@@ -355,10 +384,20 @@ fn run_worker(
             snap.storage.usage_percent = (((tot_b - avail_b) as f64 / tot_b as f64) * 100.0) as f32;
         }
 
-        if tick == 1 || tick % 2 == 0 {
+        // Full physical disk discovery on startup & every 30 ticks (hotplug); fast temp-only query every 3 ticks!
+        if tick == 1 || tick % 30 == 0 || cached_disks.is_empty() {
             #[cfg(windows)]
             {
                 cached_disks = windows::probe_physical_disks();
+            }
+            #[cfg(target_os = "linux")]
+            {
+                cached_disks = linux::probe_physical_disks();
+            }
+        } else if tick % 3 == 0 {
+            #[cfg(windows)]
+            {
+                windows::refresh_physical_disk_temps(&mut cached_disks);
             }
             #[cfg(target_os = "linux")]
             {
@@ -444,15 +483,25 @@ fn run_worker(
             }
         }
 
-        // 8. Processes (only when Detailed / Processes view is active to keep idle CPU tiny!)
+        // 8. Processes (ONLY when Processes tab is active — minimal refresh kind + cached exe paths + dead PID pruning!)
         if include_processes.load(Ordering::Relaxed) {
-            sys.refresh_processes(ProcessesToUpdate::All, true);
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::new()
+                    .with_cpu()
+                    .with_memory()
+                    .with_disk_usage()
+                    .with_exe(UpdateKind::OnlyIfNotSet),
+            );
             let ncpu = snap.cpu.logical_processors.max(1) as f32;
-            let mut raw: Vec<ProcessItem> = Vec::with_capacity(256);
+            let mut raw: Vec<ProcessItem> = Vec::with_capacity(sys.processes().len());
+            let mut alive_pids: HashSet<u32> = HashSet::with_capacity(sys.processes().len());
             let mut total_read = 0.0f32;
             let mut total_write = 0.0f32;
             for (&pid, proc_) in sys.processes() {
                 let pid_u = pid.as_u32();
+                alive_pids.insert(pid_u);
                 let du = proc_.disk_usage();
                 let cur_io = du.total_read_bytes.saturating_add(du.total_written_bytes);
                 let prev_io = prev_proc_io.insert(pid_u, cur_io).unwrap_or(cur_io);
@@ -467,9 +516,10 @@ fn run_worker(
                     .unwrap_or_default();
                 #[cfg(windows)]
                 if exe_path.is_empty() {
-                    if let Some(wp) = windows::query_process_exe_path(pid_u) {
-                        exe_path = wp;
-                    }
+                    exe_path = proc_exe_cache
+                        .entry(pid_u)
+                        .or_insert_with(|| windows::query_process_exe_path(pid_u).unwrap_or_default())
+                        .clone();
                 }
 
                 raw.push(ProcessItem {
@@ -483,6 +533,10 @@ fn run_worker(
                     disk_mbps,
                 });
             }
+            // Prune exited PIDs so maps stay bounded with zero memory growth over days of uptime
+            prev_proc_io.retain(|pid, _| alive_pids.contains(pid));
+            #[cfg(windows)]
+            proc_exe_cache.retain(|pid, _| alive_pids.contains(pid));
             snap.storage.read_mbps = total_read;
             snap.storage.write_mbps = total_write;
 

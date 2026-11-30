@@ -136,6 +136,7 @@ pub struct PulseGlassApp {
     last_osd_size: Vec2,
     osd_layout_key: u64,
     raise_pending_frames: u8,
+    last_topmost_enforce: Instant,
 
     telemetry: TelemetryHandle,
     hotkeys: HotkeyManager,
@@ -501,6 +502,51 @@ fn apply_win32_z_order(
     }
 }
 
+/// Non-intrusive Win32 Always-on-Top watchdog: verifies WS_EX_TOPMOST is intact AND re-asserts
+/// HWND_TOPMOST (with SWP_NOACTIVATE so it NEVER steals focus!) whenever another topmost window,
+/// taskbar, or borderless fullscreen app slides above PulseGlass.
+#[cfg(windows)]
+fn enforce_win32_topmost_if_needed(window_title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SetWindowPos,
+        GWL_EXSTYLE, GW_HWNDPREV, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, WS_EX_TOPMOST,
+    };
+    let title_w: Vec<u16> = window_title.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+        if hwnd.is_null() || IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 {
+            return;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut need_reassert = (ex_style & WS_EX_TOPMOST) == 0;
+        if !need_reassert {
+            // Walk up Z-order; if any visible window sits above us, re-assert HWND_TOPMOST
+            let mut prev = GetWindow(hwnd, GW_HWNDPREV);
+            let mut hops = 0;
+            while !prev.is_null() && hops < 16 {
+                if IsWindowVisible(prev) != 0 {
+                    need_reassert = true;
+                    break;
+                }
+                prev = GetWindow(prev, GW_HWNDPREV);
+                hops += 1;
+            }
+        }
+        if need_reassert {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
 impl PulseGlassApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = load_settings();
@@ -551,6 +597,7 @@ impl PulseGlassApp {
             last_osd_size: Vec2::ZERO,
             osd_layout_key: 0,
             raise_pending_frames: 0,
+            last_topmost_enforce: Instant::now(),
             telemetry,
             hotkeys,
             capturing_hotkey: None,
@@ -944,10 +991,20 @@ impl PulseGlassApp {
             ViewMode::FullWindow => {
                 self.settings.desktop_pinned = false;
                 ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
-                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                let lvl = if self.settings.topmost {
+                    egui::WindowLevel::AlwaysOnTop
+                } else {
+                    egui::WindowLevel::Normal
+                };
+                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(lvl));
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(cap_size(900.0, 640.0)));
                 #[cfg(windows)]
-                apply_win32_z_order("PulseGlass Hardware Monitor", false, false, bring_front);
+                apply_win32_z_order(
+                    "PulseGlass Hardware Monitor",
+                    self.settings.topmost,
+                    false,
+                    bring_front,
+                );
             }
         }
         self.clamp_pending_frames = 6;
@@ -1003,6 +1060,7 @@ impl PulseGlassApp {
             self.settings.sum_device_watts,
             self.settings.sum_fps,
             self.settings.language.eq_ignore_ascii_case("en"),
+            self.settings.summary_bg_enabled,
         ];
         for (i, &f) in flags.iter().enumerate() {
             if f {
@@ -1280,17 +1338,34 @@ impl eframe::App for PulseGlassApp {
             self.clamp_current_win32_window(ctx);
         }
 
-        // Re-assert foreground Z-order after Summary OSD enter/exit (runs after winit processes WindowLevel!)
+        // Re-assert foreground Z-order after Summary OSD / Topmost toggle (runs after winit processes WindowLevel!)
         #[cfg(windows)]
         if self.raise_pending_frames > 0 {
             self.raise_pending_frames -= 1;
             let want_top = match self.mode {
                 ViewMode::SummaryOsd => true,
-                ViewMode::FullWindow => false,
-                ViewMode::CompactWidget | ViewMode::DetailedWidget => self.settings.topmost,
+                ViewMode::FullWindow => self.settings.topmost,
+                ViewMode::CompactWidget | ViewMode::DetailedWidget => {
+                    self.settings.topmost && !self.settings.desktop_pinned
+                }
             };
             apply_win32_z_order("PulseGlass Hardware Monitor", want_top, false, true);
             ctx.request_repaint();
+        } else {
+            let want_top = match self.mode {
+                ViewMode::SummaryOsd => true,
+                ViewMode::FullWindow => self.settings.topmost,
+                ViewMode::CompactWidget | ViewMode::DetailedWidget => {
+                    self.settings.topmost && !self.settings.desktop_pinned
+                }
+            };
+            if want_top
+                && self.win_drag.is_none()
+                && self.last_topmost_enforce.elapsed() >= Duration::from_millis(900)
+            {
+                self.last_topmost_enforce = Instant::now();
+                enforce_win32_topmost_if_needed("PulseGlass Hardware Monitor");
+            }
         }
 
         // Save current position only when on-screen and not minimized (-32000 on Windows)
@@ -1369,8 +1444,9 @@ impl eframe::App for PulseGlassApp {
             self.trigger_update_check(ctx);
         }
 
+        // Only poll OS process list when the Processes tab is actually open (saves significant CPU & RAM!)
         let need_procs = matches!(self.mode, ViewMode::DetailedWidget | ViewMode::FullWindow)
-            && matches!(self.tab, DetailTab::Processes | DetailTab::Overview);
+            && self.tab == DetailTab::Processes;
         self.telemetry
             .include_processes
             .store(need_procs, Ordering::Relaxed);
@@ -1408,14 +1484,15 @@ impl eframe::App for PulseGlassApp {
             st.visuals.override_text_color = Some(text_col);
         });
 
-        // Smooth value transitions (frame-rate independent exponential interpolation)
+        // Smooth value transitions (ONLY needed when circular gauges / core bars are visible;
+        // skipping 60 FPS animation in Summary OSD drops gaming overlay overhead to near-0% CPU/GPU!)
         let now_frame = Instant::now();
         let dt = now_frame
             .duration_since(self.last_frame_time)
             .as_secs_f32()
             .clamp(0.005, 0.25);
         self.last_frame_time = now_frame;
-        if self.smoothed.step(&snap, dt) {
+        if self.mode != ViewMode::SummaryOsd && self.smoothed.step(&snap, dt) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
@@ -1460,24 +1537,52 @@ impl eframe::App for PulseGlassApp {
             self.begin_window_drag(ctx);
         }
 
-        // 4. PURE SUMMARY OSD MODE — ONLY selected values, ZERO chrome, ALWAYS transparent, FIXED size (zero jitter!)
+        // 4. SUMMARY OSD MODE — ONLY selected values, ZERO chrome, transparent by default (optional bg & colors), FIXED size (zero jitter!)
         if self.mode == ViewMode::SummaryOsd {
+            let osd_text_col = if self.settings.summary_custom_text_color {
+                parse_hex_color(&self.settings.summary_text_hex, text_col)
+            } else {
+                text_col
+            };
+            let osd_frame = if self.settings.summary_bg_enabled {
+                let bg_rgb =
+                    parse_hex_color(&self.settings.summary_bg_hex, Color32::from_rgb(20, 14, 22));
+                let a = (self.settings.summary_bg_opacity.clamp(0.15, 1.0) * 255.0) as u8;
+                let fill = Color32::from_rgba_unmultiplied(bg_rgb.r(), bg_rgb.g(), bg_rgb.b(), a);
+                egui::Frame::none()
+                    .fill(fill)
+                    .stroke(Stroke::new(
+                        0.9_f32,
+                        Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 85),
+                    ))
+                    .rounding(Rounding::same(10.0))
+                    .outer_margin(egui::Margin::same(2.0))
+                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+            } else {
+                egui::Frame::none().fill(Color32::TRANSPARENT)
+            };
+            let pad_extra = if self.settings.summary_bg_enabled {
+                Vec2::new(16.0, 8.0)
+            } else {
+                Vec2::ZERO
+            };
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(Color32::TRANSPARENT))
+                .frame(osd_frame)
                 .show(ctx, |ui| {
                     let font_sz = self.settings.summary_font_size.clamp(9.0, 28.0);
                     let key = self.summary_layout_key(snap.igpu.is_available);
                     if key != self.osd_layout_key || self.last_osd_size.x < 10.0 {
                         let tmpl = self.build_summary_template_line(snap.igpu.is_available, &tr);
-                        let fixed = measure_osd_text_size(ui, &tmpl, font_sz);
+                        let fixed = measure_osd_text_size(ui, &tmpl, font_sz) + pad_extra;
                         self.osd_layout_key = key;
                         self.last_osd_size = fixed;
                         ctx.send_viewport_cmd(ViewportCommand::InnerSize(fixed));
                         self.clamp_pending_frames = 4;
                     }
                     let line = self.build_summary_line(&snap, &tr);
+                    let inner_box = (self.last_osd_size - pad_extra).max(Vec2::new(120.0, 22.0));
                     let (_rect, resp) =
-                        draw_shadowed_osd_text(ui, &line, text_col, font_sz, Some(self.last_osd_size));
+                        draw_shadowed_osd_text(ui, &line, osd_text_col, font_sz, Some(inner_box));
                     if !self.ghost_mode && (resp.hovered() && primary_pressed) {
                         self.begin_window_drag(ctx);
                     }
@@ -1704,7 +1809,12 @@ impl eframe::App for PulseGlassApp {
                                 self.settings.desktop_pinned = false;
                                 self.settings.topmost = !self.settings.topmost;
                                 save_settings(&self.settings);
-                                self.apply_window_geometry(ctx);
+                                self.apply_window_geometry_with_focus(ctx, self.settings.topmost);
+                                if self.settings.topmost {
+                                    self.raise_pending_frames = 5;
+                                    self.last_topmost_enforce = Instant::now();
+                                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                }
                             }
 
                             let ghost_tip = if tr.en {
@@ -3021,6 +3131,134 @@ impl PulseGlassApp {
             ui.add_space(6.0);
             self.render_settings_action_bar(ui, ctx, tr, primary, secondary);
         });
+
+        ui.add_space(6.0);
+
+        // 4. Optional Summary OSD Appearance (Background, Background Color & Text Color)
+        glass_card(ui, secondary, |ui| {
+            ui.label(
+                RichText::new(tr.t(
+                    "ÖZET MODU (OSD) GÖRÜNÜMÜ (OPSİYONEL)",
+                    "SUMMARY OSD APPEARANCE (OPTIONAL)",
+                ))
+                .strong()
+                .size(11.0)
+                .color(secondary),
+            );
+            ui.add_space(3.0);
+            self.render_summary_appearance_controls(ui, tr, secondary);
+        });
+    }
+
+    fn render_summary_appearance_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        tr: &I18n,
+        secondary: Color32,
+    ) {
+        ui.checkbox(
+            &mut self.settings.summary_bg_enabled,
+            tr.t(
+                "Özet arka planı kullan (Opsiyonel)",
+                "Enable Summary background (Optional)",
+            ),
+        );
+        if self.settings.summary_bg_enabled {
+            ui.horizontal(|ui| {
+                let mut bg_col =
+                    parse_hex_color(&self.settings.summary_bg_hex, Color32::from_rgb(20, 14, 22));
+                if egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut bg_col,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .changed()
+                {
+                    self.settings.summary_bg_hex = color_to_hex(bg_col);
+                }
+                ui.label(RichText::new(tr.t("Arka Plan Rengi:", "Background Color:")).size(11.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.summary_bg_hex)
+                        .desired_width(74.0),
+                );
+            });
+            ui.add(
+                egui::Slider::new(&mut self.settings.summary_bg_opacity, 0.15..=1.0)
+                    .text(tr.t("Özet Arka Plan Opaklığı", "Summary Background Opacity")),
+            );
+        }
+
+        ui.checkbox(
+            &mut self.settings.summary_custom_text_color,
+            tr.t(
+                "Özel özet yazı rengi kullan (Opsiyonel)",
+                "Use custom Summary text color (Optional)",
+            ),
+        );
+        if self.settings.summary_custom_text_color {
+            ui.horizontal(|ui| {
+                let mut txt_col = parse_hex_color(
+                    &self.settings.summary_text_hex,
+                    self.text_base_color(),
+                );
+                if egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut txt_col,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .changed()
+                {
+                    self.settings.summary_text_hex = color_to_hex(txt_col);
+                }
+                ui.label(RichText::new(tr.t("Özet Yazı Rengi:", "Summary Text Color:")).size(11.0));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.summary_text_hex)
+                        .desired_width(74.0),
+                );
+            });
+        }
+
+        // Live mini-preview of the Summary OSD appearance
+        ui.add_space(3.0);
+        let prev_txt_col = if self.settings.summary_custom_text_color {
+            parse_hex_color(&self.settings.summary_text_hex, self.text_base_color())
+        } else {
+            self.text_base_color()
+        };
+        let prev_frame = if self.settings.summary_bg_enabled {
+            let bg = parse_hex_color(
+                &self.settings.summary_bg_hex,
+                Color32::from_rgb(20, 14, 22),
+            );
+            let a = (self.settings.summary_bg_opacity.clamp(0.15, 1.0) * 255.0) as u8;
+            egui::Frame::none()
+                .fill(Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), a))
+                .stroke(Stroke::new(
+                    0.8_f32,
+                    Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 85),
+                ))
+                .rounding(Rounding::same(8.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        } else {
+            egui::Frame::none()
+                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 8))
+                .stroke(Stroke::new(
+                    0.6_f32,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                ))
+                .rounding(Rounding::same(8.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr.t("Önizleme:", "Preview:")).size(10.5).color(Color32::GRAY));
+            prev_frame.show(ui, |ui| {
+                ui.label(
+                    RichText::new("CPU 42% (58°C)  •  GPU 12% (47°C)  •  RAM 68%  •  FPS: 144")
+                        .size(self.settings.summary_font_size.clamp(10.0, 16.0))
+                        .color(prev_txt_col),
+                );
+            });
+        });
     }
 
     fn render_settings_action_bar(
@@ -3259,12 +3497,12 @@ impl PulseGlassApp {
             ui.label(
                 RichText::new(if tr.en {
                     format!(
-                        "Note: Summary OSD ({}) is always fully transparent and independent of Widget/Window opacity.",
+                        "Note: Summary OSD ({}) is transparent by default and has its own optional background/color settings below.",
                         self.settings.hotkey_summary
                     )
                 } else {
                     format!(
-                        "Not: Özet modu ({}) her zaman tam şeffaftır ve diğer opaklık ayarlarını etkilemez.",
+                        "Not: Özet modu ({}) varsayılan olarak şeffaftır; isteğe bağlı arka plan ve yazı rengi ayarlarını aşağıdan açabilirsiniz.",
                         self.settings.hotkey_summary
                     )
                 })
@@ -3326,9 +3564,9 @@ impl PulseGlassApp {
 
         glass_card(ui, secondary, |ui| {
             let sum_hdr = if tr.en {
-                format!("SUMMARY OSD ({}) METRICS & FONT SIZE", self.settings.hotkey_summary.to_uppercase())
+                format!("SUMMARY OSD ({}) METRICS, FONT & APPEARANCE", self.settings.hotkey_summary.to_uppercase())
             } else {
-                format!("ÖZET MODU ({}) DEĞERLERİ & PUNTO", self.settings.hotkey_summary.to_uppercase())
+                format!("ÖZET MODU ({}) DEĞERLERİ, PUNTO & GÖRÜNÜM", self.settings.hotkey_summary.to_uppercase())
             };
             ui.label(RichText::new(sum_hdr).strong().size(11.0).color(secondary));
             ui.add(
@@ -3336,7 +3574,11 @@ impl PulseGlassApp {
                     .step_by(0.5)
                     .text(tr.t("Özet Punto Boyutu (pt)", "Summary Font Size (pt)")),
             );
-            ui.add_space(3.0);
+
+            ui.add_space(4.0);
+            self.render_summary_appearance_controls(ui, tr, secondary);
+
+            ui.add_space(4.0);
             ui.columns(2, |cols| {
                 cols[0].checkbox(&mut self.settings.sum_cpu_pct, "CPU %");
                 cols[0].checkbox(&mut self.settings.sum_cpu_temp, "CPU °C");

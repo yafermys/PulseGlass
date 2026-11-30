@@ -1,4 +1,4 @@
-# PulseGlass Hardware Monitor (`v2.1.0` — Rust Edition)
+# PulseGlass Hardware Monitor (`v2.1.1` — Rust Edition)
 
 A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, pure OSD summary strip, customizable theme & animated background studio, and system utility rewritten from scratch in **Rust** (`egui`/`eframe`) for **Windows** and **Linux**.
 
@@ -16,37 +16,29 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, pure O
 | :---: | :---: |
 | ![Detailed Overview](Assets/screenshots/detailed-overview.png) | ![Hardware Details](Assets/screenshots/hardware.png) |
 
-### Theme & Media Studio (Images / Animated GIF / Video + Auto-Palette + 12 Presets)
+### Theme & Media Studio (Images / Animated GIF / Video + Auto-Palette + 12 Minimal Presets)
 ![Theme Studio](Assets/screenshots/themes.png)
 
 ### Settings & Update Center
-| Settings (Hotkeys, Safe Scaling, Summary Font Size) | Update Center |
+| Settings (Hotkeys, Safe Scaling, Summary OSD Style) | Update Center |
 | :---: | :---: |
 | ![Settings](Assets/screenshots/settings.png) | ![Update Center](Assets/screenshots/updates.png) |
 
 ---
 
-## ✨ What's New in `v2.1.0`
+## ✨ What's New in `v2.1.1`
 
-- **Dedicated Theme & Background Media Studio (`Tema` Tab):**
-  - Add custom **Images** (`.png`, `.jpg`, `.webp`, `.bmp`), **Animated `.gif`**, or **Video** (`.mp4`, `.webm`, `.mkv`, `.mov` via `ffmpeg`) backgrounds — synced across all modes or configured separately for **Widget** vs **Window**!
-  - **Automatic Palette Extraction:** Automatically computes a harmonious, legible theme palette directly from your chosen background image/GIF/video.
-  - **12 Curated Visual Themes** + **Full Custom Theme Studio** (interactive color pickers for Primary, Secondary, Background, Card Surface, and Text colors, plus Corner Radius & Border Width sliders).
-- **Integrated Signed PawnIO Driver (Zero WinRing0):**
-  - Embeds officially signed `IntelMSR.bin` and `AMDFamily17.bin` PawnIO modules directly inside PulseGlass with **1-click in-app PawnIO driver installation** for exact hardware Intel/AMD RAPL CPU Package Wattage, Intel PSys Platform Wattage, and hardware CPU Package Temperature.
-  - Live **Total Device Wattage** now reports continuously on both Battery and AC power!
-- **Silky-Smooth Value Transitions:**
-  - Frame-rate-independent exponential smoothing glides circular gauges, per-core bars, clocks, and telemetry smoothly without harsh jumps.
-- **Any-Key Customizable Global Hotkeys & Summary Font Size:**
-  - Bind **any single key or key combination** (`Ctrl`, `Shift`, `Alt`, `Win` + key) for both Summary OSD and Ghost Click-Through mode.
-  - Customize **Summary OSD Font Size (`9–28 pt`)** independently of UI scaling.
-- **Crash-Proof UI Scaling (Excludes Summary OSD) & Multi-Monitor Screen Clamping:**
-  - Safe scaling across Compact, Detailed, and Full Window modes while keeping Summary OSD untouched, plus automatic multi-monitor-aware boundary clamping so PulseGlass never escapes any screen edge while crossing smoothly between monitors.
-- **Process Manager Fixes & Sorting:**
-  - **Ascending / Descending (`▲`/`▼`)** sorting via toolbar toggle or clickable column headers (`Process`, `CPU`, `RAM`, `Disk`).
-  - Fixed grouped app termination (terminates all grouped PIDs cleanly via Win32) and fixed **Open File Location** (`explorer.exe /select,"..."` raw argument handling + `QueryFullProcessImageNameW` fallback).
-- **Pin-to-Desktop (`Masaüstü`), Save/Cancel/Reset Settings, Multi-Provider ETW FPS, & Windows Native-TLS Updater.**
-- **Multi-Format Linux Release Packages:** Now distributed as `.deb` (Ubuntu/Debian), `.rpm` (Fedora/openSUSE), `.AppImage`, `.tar.gz`, and standalone `pulseglass-linux-x86_64`.
+- **Ultra-Lightweight Performance & Accuracy Engine:**
+  - **Zero-bloat startup:** Replaced full startup process scanning with targeted CPU+RAM initialization (~15 MB less idle RAM & faster launch).
+  - **Smart background polling:** Process table only refreshes when the `Processes` tab is active (with per-PID path caching and dead-PID pruning); physical SSD temperature uses a fast temp-only refresh on existing drives; `D3DKMT` FFI symbols & DXGI adapters are cached once; Summary OSD skips 60 FPS gauge animation wakeups for near-0% gaming overlay overhead; compiled with full **fat LTO + size optimization (`opt-level = "s"`)**.
+- **Complete GPU & Multi-Architecture CPU Telemetry (Intel, AMD Ryzen Zen 1–5 & APUs):**
+  - **Universal DXGI + PDH GPU Monitor + Auto-Retrying NVML + D3DKMT + Intel IGCL (`ControlLib.dll`):** Live utilization, clock speed, temperature (including SoC/Package die sensor for on-die iGPUs), and accurate **Dedicated VRAM vs Shared GPU Memory** separation for both dGPU and iGPU.
+  - **AMD Ryzen Zen 1–5 (`Family 17h–1Ah`) Support:** Direct SMN temperature reading (`THM_TCON_CUR_TMP` `0x00059800`) via signed PawnIO `AMDFamily17.bin` with automatic `Tctl/Tdie` offset handling, wildcard ACPI thermal zone fallback, and full Radeon 610M–890M/Vega APU classification.
+- **Optional Summary OSD Background & Colors + Fixed Width + Rock-Solid Always-on-Top:**
+  - Optionally enable a rounded glass background pill, custom background color, opacity, and custom text color for Summary OSD (with live preview in both **Settings** and **Themes** tabs) — transparent by default.
+  - Summary OSD locks to a fixed width so values never jitter/resize, never drops behind other windows on toggle, and **Always-on-Top (`Üstte`)** works reliably across Compact, Detail, Full Window, and Summary modes with a non-intrusive Z-order watchdog.
+- **Minimal Theme Presets & Clean UTF-8 Turkish Windows Update Titles:**
+  - Redesigned the 12 curated theme presets into a sleek 3×4 minimal chip grid; Windows Update scanning now uses UTF-8 Base64 encoding so Turkish characters (`İ, ı, Ğ, ğ, Ş, ş, Ç, ç, Ö, ö, Ü, ü`) always render crisply.
 
 ---
 
@@ -60,10 +52,10 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, pure O
 
 ### Linux
 Download the package for your distribution from [**Releases**](https://github.com/yafermys/PulseGlass/releases):
-- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./pulseglass_2.1.0_amd64.deb`
-- **Fedora / RHEL / openSUSE:** `sudo dnf install ./pulseglass-2.1.0-1.x86_64.rpm`
-- **Universal AppImage:** `chmod +x PulseGlass-2.1.0-x86_64.AppImage && ./PulseGlass-2.1.0-x86_64.AppImage`
-- **Arch / Universal Tarball:** Extract `pulseglass-2.1.0-linux-x86_64.tar.gz` and run `./pulseglass` (or `./install.sh` to add to your desktop menu)
+- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./pulseglass_2.1.1_amd64.deb`
+- **Fedora / RHEL / openSUSE:** `sudo dnf install ./pulseglass-2.1.1-1.x86_64.rpm`
+- **Universal AppImage:** `chmod +x PulseGlass-2.1.1-x86_64.AppImage && ./PulseGlass-2.1.1-x86_64.AppImage`
+- **Arch / Universal Tarball:** Extract `pulseglass-2.1.1-linux-x86_64.tar.gz` and run `./pulseglass` (or `./install.sh` to add to your desktop menu)
 - **Standalone Portable Binary:** `chmod +x pulseglass-linux-x86_64 && ./pulseglass-linux-x86_64`
 
 ### Build from Source (Windows & Linux)

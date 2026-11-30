@@ -1,6 +1,6 @@
 [package]
 name = "pulseglass"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 authors = ["yafermys", "misutesu-desu"]
 description = "Lightweight glassmorphic hardware monitor, OSD overlay strip, and system utility for Windows & Linux"
@@ -64,8 +64,8 @@ windows-sys = { version = "0.59", features = [
 embed-manifest = "1.4"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
