@@ -142,6 +142,7 @@ pub struct PulseGlassApp {
     last_osd_size: Vec2,
     osd_layout_key: u64,
     raise_pending_frames: u8,
+    dwm_sync_frames: u8,
     last_topmost_enforce: Instant,
 
     telemetry: TelemetryHandle,
@@ -439,6 +440,55 @@ fn apply_win32_window_icon(window_title: &str) -> bool {
     }
 }
 
+/// Applies sleek Dark Mode + theme-matched titlebar colors to the native Windows window frame
+/// (Windows 10 1903+ & Windows 11 22H2+ via `dwmapi.dll` `DwmSetWindowAttribute`).
+#[cfg(windows)]
+fn apply_win32_dark_titlebar(window_title: &str, caption_rgb: Color32, text_rgb: Color32) {
+    use std::ffi::c_void;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    type FnDwmSetWindowAttribute =
+        unsafe extern "system" fn(*mut c_void, u32, *const c_void, u32) -> i32;
+    static DWM_SET_ATTR: std::sync::OnceLock<Option<FnDwmSetWindowAttribute>> =
+        std::sync::OnceLock::new();
+
+    let Some(dwm_set) = *DWM_SET_ATTR.get_or_init(|| {
+        let w: Vec<u16> = "dwmapi.dll\0".encode_utf16().collect();
+        unsafe {
+            let m = LoadLibraryW(w.as_ptr());
+            if m.is_null() {
+                return None;
+            }
+            let p = GetProcAddress(m, b"DwmSetWindowAttribute\0".as_ptr())?;
+            Some(std::mem::transmute::<_, FnDwmSetWindowAttribute>(p))
+        }
+    }) else {
+        return;
+    };
+
+    let title_w: Vec<u16> = window_title.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+        if hwnd.is_null() {
+            return;
+        }
+        let dark: u32 = 1;
+        // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 20H1+ / Win11), 19 (older Win10)
+        let _ = dwm_set(hwnd, 20, &dark as *const u32 as *const c_void, 4);
+        let _ = dwm_set(hwnd, 19, &dark as *const u32 as *const c_void, 4);
+        // Win11 22H2+ native titlebar background & text colors (COLORREF = 0x00BBGGRR)
+        let caption_cr: u32 = ((caption_rgb.b() as u32) << 16)
+            | ((caption_rgb.g() as u32) << 8)
+            | (caption_rgb.r() as u32);
+        let text_cr: u32 = ((text_rgb.b() as u32) << 16)
+            | ((text_rgb.g() as u32) << 8)
+            | (text_rgb.r() as u32);
+        let _ = dwm_set(hwnd, 35, &caption_cr as *const u32 as *const c_void, 4);
+        let _ = dwm_set(hwnd, 36, &text_cr as *const u32 as *const c_void, 4);
+    }
+}
+
 #[cfg(windows)]
 fn apply_win32_z_order(
     window_title: &str,
@@ -606,6 +656,7 @@ impl PulseGlassApp {
             last_osd_size: Vec2::ZERO,
             osd_layout_key: 0,
             raise_pending_frames: 0,
+            dwm_sync_frames: 0,
             last_topmost_enforce: Instant::now(),
             telemetry,
             hotkeys,
@@ -914,6 +965,7 @@ impl PulseGlassApp {
             self.is_fullscreen = true;
             self.settings.desktop_pinned = false;
             self.mode = ViewMode::FullWindow;
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -971,6 +1023,8 @@ impl PulseGlassApp {
 
         match self.mode {
             ViewMode::SummaryOsd => {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
                 ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
                 ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
                 if self.last_osd_size.x > 10.0 && self.last_osd_size.y > 10.0 {
@@ -982,6 +1036,8 @@ impl PulseGlassApp {
                 apply_win32_z_order("PulseGlass Hardware Monitor", true, false, bring_front);
             }
             ViewMode::CompactWidget => {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
                 ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
                 let lvl = if self.settings.desktop_pinned && !bring_front {
                     egui::WindowLevel::AlwaysOnBottom
@@ -1006,6 +1062,8 @@ impl PulseGlassApp {
                 );
             }
             ViewMode::DetailedWidget => {
+                ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
                 ctx.send_viewport_cmd(ViewportCommand::Resizable(false));
                 let lvl = if self.settings.desktop_pinned && !bring_front {
                     egui::WindowLevel::AlwaysOnBottom
@@ -1026,6 +1084,8 @@ impl PulseGlassApp {
             }
             ViewMode::FullWindow => {
                 self.settings.desktop_pinned = false;
+                // Standard native OS desktop window with real Windows titlebar, Maximize, Minimize, Close & Aero Snap!
+                ctx.send_viewport_cmd(ViewportCommand::Decorations(!self.is_fullscreen));
                 ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
                 let lvl = if self.settings.topmost {
                     egui::WindowLevel::AlwaysOnTop
@@ -1033,17 +1093,29 @@ impl PulseGlassApp {
                     egui::WindowLevel::Normal
                 };
                 ctx.send_viewport_cmd(ViewportCommand::WindowLevel(lvl));
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(cap_size(900.0, 640.0)));
+                if !self.is_fullscreen {
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(cap_size(940.0, 660.0)));
+                    self.dwm_sync_frames = 6;
+                }
                 #[cfg(windows)]
-                apply_win32_z_order(
-                    "PulseGlass Hardware Monitor",
-                    self.settings.topmost,
-                    false,
-                    bring_front,
-                );
+                {
+                    apply_win32_z_order(
+                        "PulseGlass Hardware Monitor",
+                        self.settings.topmost,
+                        false,
+                        bring_front,
+                    );
+                    if !self.is_fullscreen {
+                        apply_win32_dark_titlebar(
+                            "PulseGlass Hardware Monitor",
+                            self.bg_base_color(),
+                            self.text_base_color(),
+                        );
+                    }
+                }
             }
         }
-        self.clamp_pending_frames = 6;
+        self.clamp_pending_frames = if self.mode == ViewMode::FullWindow { 0 } else { 6 };
         #[cfg(windows)]
         {
             let _ = apply_win32_window_icon("PulseGlass Hardware Monitor");
@@ -1385,8 +1457,10 @@ impl eframe::App for PulseGlassApp {
             self.clamp_pending_frames = 6;
         }
 
-        // Enforce strict screen bounds in ALL windowed modes (skip when Fullscreen so monitor bounds stay intact!)
+        // Enforce strict screen bounds in borderless Widget & Summary OSD modes
+        // (skip in native decorated FullWindow & Fullscreen so Windows Maximize & Aero Snap work natively!)
         if !self.is_fullscreen
+            && self.mode != ViewMode::FullWindow
             && self.win_drag.is_none()
             && (self.clamp_pending_frames > 0 || self.frame_count % 15 == 0)
         {
@@ -1394,6 +1468,20 @@ impl eframe::App for PulseGlassApp {
                 self.clamp_pending_frames -= 1;
             }
             self.clamp_current_win32_window(ctx);
+        }
+
+        // Sync native Dark Mode titlebar & icon after entering/theming FullWindow (runs after winit applies Decorations(true))
+        #[cfg(windows)]
+        if self.mode == ViewMode::FullWindow && !self.is_fullscreen && (self.dwm_sync_frames > 0 || self.frame_count % 45 == 0) {
+            if self.dwm_sync_frames > 0 {
+                self.dwm_sync_frames -= 1;
+            }
+            apply_win32_dark_titlebar(
+                "PulseGlass Hardware Monitor",
+                self.bg_base_color(),
+                self.text_base_color(),
+            );
+            let _ = apply_win32_window_icon("PulseGlass Hardware Monitor");
         }
 
         // F11 toggles Fullscreen; Esc exits Fullscreen when not capturing a hotkey
@@ -1599,8 +1687,8 @@ impl eframe::App for PulseGlassApp {
         let primary_pressed = ctx.input(|i| i.pointer.primary_pressed());
         let middle_pressed = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle));
 
-        // Middle-click drag works from ANYWHERE on the window
-        if middle_pressed && !self.ghost_mode {
+        // Middle-click drag works from ANYWHERE on borderless widget/OSD modes (native Window uses OS titlebar)
+        if middle_pressed && !self.ghost_mode && self.mode != ViewMode::FullWindow {
             self.begin_window_drag(ctx);
         }
 
@@ -1674,7 +1762,8 @@ impl eframe::App for PulseGlassApp {
             return;
         }
 
-        // 5. GLASSMORPHIC FRAME FOR WIDGET & WINDOW MODES (+ optional Image/GIF/Video Background)
+        // 5. NATIVE OS WINDOW FRAME (FullWindow) vs GLASSMORPHIC BORDERLESS FRAME (Widget / Fullscreen)
+        let is_native_window = self.mode == ViewMode::FullWindow && !self.is_fullscreen;
         let use_window_bg = self.mode == ViewMode::FullWindow && !self.settings.bg_sync_modes;
         let has_bg_media = if use_window_bg {
             self.window_bg_player.is_loaded()
@@ -1688,6 +1777,10 @@ impl eframe::App for PulseGlassApp {
         };
         let bg_fill = if has_bg_media {
             Color32::TRANSPARENT
+        } else if is_native_window {
+            // Solid crisp client fill inside native Windows window frame (prevents DWM bleed)
+            let base = self.bg_base_color();
+            Color32::from_rgb(base.r(), base.g(), base.b())
         } else {
             self.active_bg_color()
         };
@@ -1696,40 +1789,142 @@ impl eframe::App for PulseGlassApp {
         } else {
             Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 88)
         };
-        let rounding = Rounding::same(if self.mode == ViewMode::FullWindow {
-            self.settings.corner_radius.clamp(4.0, 24.0).min(14.0)
+        let rounding = if is_native_window || self.is_fullscreen {
+            Rounding::ZERO
         } else {
-            self.settings.corner_radius.clamp(4.0, 24.0)
-        });
+            Rounding::same(self.settings.corner_radius.clamp(4.0, 24.0))
+        };
         let border_w = self.settings.border_width.clamp(0.5, 3.0);
 
         if has_bg_media {
-            let screen_rect = ctx.screen_rect().shrink(4.0);
+            let screen_rect = if is_native_window || self.is_fullscreen {
+                ctx.screen_rect()
+            } else {
+                ctx.screen_rect().shrink(4.0)
+            };
             let bg_painter = ctx.layer_painter(egui::LayerId::background());
             let fit = self.settings.bg_media_fit.clone();
             let dim = self.settings.bg_media_dim;
+            let media_op = if is_native_window { 1.0 } else { active_opacity };
             if use_window_bg {
                 self.window_bg_player
-                    .paint(ctx, &bg_painter, screen_rect, &fit, dim, active_opacity, rounding);
+                    .paint(ctx, &bg_painter, screen_rect, &fit, dim, media_op, rounding);
             } else {
                 self.widget_bg_player
-                    .paint(ctx, &bg_painter, screen_rect, &fit, dim, active_opacity, rounding);
+                    .paint(ctx, &bg_painter, screen_rect, &fit, dim, media_op, rounding);
             }
         }
 
-        let frame = egui::Frame::none()
-            .fill(bg_fill)
-            .stroke(Stroke::new(border_w, border_color))
-            .rounding(rounding)
-            .outer_margin(egui::Margin::same(4.0))
-            .inner_margin(egui::Margin::symmetric(14.0, 11.0));
+        let frame = if is_native_window || self.is_fullscreen {
+            egui::Frame::none()
+                .fill(bg_fill)
+                .stroke(Stroke::NONE)
+                .rounding(Rounding::ZERO)
+                .outer_margin(egui::Margin::ZERO)
+                .inner_margin(egui::Margin::symmetric(16.0, 12.0))
+        } else {
+            egui::Frame::none()
+                .fill(bg_fill)
+                .stroke(Stroke::new(border_w, border_color))
+                .rounding(rounding)
+                .outer_margin(egui::Margin::same(4.0))
+                .inner_margin(egui::Margin::symmetric(14.0, 11.0))
+        };
 
         egui::CentralPanel::default()
             .frame(frame)
             .show(ctx, |ui| {
-                // --- HEADER BAR (Instant drag on primary_pressed over title/dot/spacer, buttons 100% clickable!) ---
                 let mut wants_drag = false;
                 let mut btn_hovered = false;
+
+                if is_native_window {
+                    // --- NATIVE DESKTOP APP TOOLBAR (Windows provides real titlebar, icon, Min/Max/Snap/Close!) ---
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let tabs = [
+                            (DetailTab::Overview, tr.t("Genel Bakış", "Overview")),
+                            (DetailTab::Hardware, tr.t("Donanım", "Hardware")),
+                            (DetailTab::Processes, tr.t("Uygulamalar", "Processes")),
+                            (DetailTab::Themes, tr.t("Tema", "Themes")),
+                            (DetailTab::Settings, tr.t("Ayarlar", "Settings")),
+                            (DetailTab::Updates, tr.t("Güncellemeler", "Updates")),
+                        ];
+                        for (t, label) in tabs {
+                            if tab_pill_btn(ui, label, self.tab == t, secondary).clicked() {
+                                self.tab = t;
+                            }
+                        }
+                        if let Some(alert) = snap.alerts.first() {
+                            ui.label(
+                                RichText::new(format!("! {}", alert))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(primary),
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if header_btn(ui, tr.t("Widget", "Widget"), false, primary, secondary)
+                                .on_hover_text(tr.t("Kompakt Widget moduna dön", "Switch back to Compact Widget"))
+                                .clicked()
+                            {
+                                self.mode = ViewMode::CompactWidget;
+                                self.apply_window_geometry_with_focus(ctx, true);
+                            }
+                            if header_fullscreen_btn(ui, false, primary, secondary)
+                                .on_hover_text(tr.t("Tam Ekran (F11)", "Fullscreen (F11)"))
+                                .clicked()
+                            {
+                                self.toggle_fullscreen(ctx);
+                            }
+                            let sum_tip = if tr.en {
+                                format!("Summary OSD ({})", self.settings.hotkey_summary)
+                            } else {
+                                format!("Özet Modu ({})", self.settings.hotkey_summary)
+                            };
+                            if header_btn(ui, tr.t("Özet", "Summary"), false, primary, secondary)
+                                .on_hover_text(sum_tip)
+                                .clicked()
+                            {
+                                self.toggle_summary(ctx);
+                            }
+                            if header_btn(
+                                ui,
+                                tr.t("Üstte", "Pin"),
+                                self.settings.topmost,
+                                primary,
+                                secondary,
+                            )
+                            .on_hover_text(tr.t("Her zaman üstte", "Always on top"))
+                            .clicked()
+                            {
+                                self.settings.desktop_pinned = false;
+                                self.settings.topmost = !self.settings.topmost;
+                                save_settings(&self.settings);
+                                self.apply_window_geometry_with_focus(ctx, self.settings.topmost);
+                                if self.settings.topmost {
+                                    self.raise_pending_frames = 5;
+                                    self.last_topmost_enforce = Instant::now();
+                                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                }
+                            }
+                            let ghost_tip = if tr.en {
+                                format!("Ghost Click-Through ({})", self.settings.hotkey_ghost)
+                            } else {
+                                format!("Geçirgen Mod ({})", self.settings.hotkey_ghost)
+                            };
+                            if header_btn(ui, tr.t("Hayalet", "Ghost"), self.ghost_mode, primary, secondary)
+                                .on_hover_text(ghost_tip)
+                                .clicked()
+                            {
+                                self.toggle_ghost(ctx);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.separator();
+                } else {
+                // --- BORDERLESS WIDGET / FULLSCREEN HEADER BAR ---
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let icon_px = if self.mode == ViewMode::FullWindow {
@@ -1945,6 +2140,7 @@ impl eframe::App for PulseGlassApp {
                         },
                     );
                 });
+                }
 
                 ui.add_space(7.0);
 
@@ -1962,7 +2158,7 @@ impl eframe::App for PulseGlassApp {
                     ViewMode::SummaryOsd => {}
                 }
 
-                if wants_drag && !self.ghost_mode && !self.is_fullscreen {
+                if wants_drag && !self.ghost_mode && !self.is_fullscreen && !is_native_window {
                     self.begin_window_drag(ctx);
                 }
             });
@@ -2172,24 +2368,27 @@ impl PulseGlassApp {
         primary: Color32,
         secondary: Color32,
     ) {
-        // Restored clean tab bar matching detailed-overview.png
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let tabs = [
-                (DetailTab::Overview, tr.t("Genel Bakış", "Overview")),
-                (DetailTab::Hardware, tr.t("Donanım", "Hardware")),
-                (DetailTab::Processes, tr.t("Uygulamalar", "Processes")),
-                (DetailTab::Themes, tr.t("Tema", "Themes")),
-                (DetailTab::Settings, tr.t("Ayarlar", "Settings")),
-                (DetailTab::Updates, tr.t("Güncellemeler", "Updates")),
-            ];
-            for (t, label) in tabs {
-                if tab_pill_btn(ui, label, self.tab == t, secondary).clicked() {
-                    self.tab = t;
+        // In native decorated FullWindow mode, navigation tabs live cleanly inside the top desktop toolbar
+        let is_native_window = self.mode == ViewMode::FullWindow && !self.is_fullscreen;
+        if !is_native_window {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let tabs = [
+                    (DetailTab::Overview, tr.t("Genel Bakış", "Overview")),
+                    (DetailTab::Hardware, tr.t("Donanım", "Hardware")),
+                    (DetailTab::Processes, tr.t("Uygulamalar", "Processes")),
+                    (DetailTab::Themes, tr.t("Tema", "Themes")),
+                    (DetailTab::Settings, tr.t("Ayarlar", "Settings")),
+                    (DetailTab::Updates, tr.t("Güncellemeler", "Updates")),
+                ];
+                for (t, label) in tabs {
+                    if tab_pill_btn(ui, label, self.tab == t, secondary).clicked() {
+                        self.tab = t;
+                    }
                 }
-            }
-        });
-        ui.add_space(6.0);
+            });
+            ui.add_space(6.0);
+        }
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])

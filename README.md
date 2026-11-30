@@ -1,4 +1,4 @@
-# PulseGlass Hardware Monitor (`v2.2.0` — Rust Edition)
+# PulseGlass Hardware Monitor (`v2.2.1` — Rust Edition)
 
 A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, pure OSD summary strip, customizable theme & animated background studio, and system utility rewritten from scratch in **Rust** (`egui`/`eframe`) for **Windows** and **Linux**.
 
@@ -26,8 +26,10 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, pure O
 
 ---
 
-## ✨ What's New in `v2.2.0`
+## ✨ What's New in `v2.2.1`
 
+- **Native Desktop Application Window Mode (`Pencere`):**
+  - Switching to **Window (`Pencere`)** mode now turns PulseGlass into a true native OS desktop window with a **standard Windows dark-mode titlebar** (theme-matched via Windows DWM `DwmSetWindowAttribute`), native Minimize / Maximize / Windows 11 Snap Layouts / Close buttons, full edge resizing, and a unified single-row app toolbar — while **Widget** and **Summary OSD** modes stay sleek floating borderless overlays!
 - **Fullscreen Mode + Titlebar Toggle (`F11` / `Esc`):**
   - Added a crisp vector Fullscreen toggle button right between Minimize (`—`) and Close (`×`) in the header bar (plus `F11` / `Esc` shortcuts) to expand PulseGlass into a full-screen hardware dashboard and restore seamlessly.
 - **Customizable Summary OSD Text Outline/Border, Background & Colors:**
@@ -52,10 +54,10 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, pure O
 
 ### Linux
 Download the package for your distribution from [**Releases**](https://github.com/yafermys/PulseGlass/releases):
-- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./pulseglass_2.2.0_amd64.deb`
-- **Fedora / RHEL / openSUSE:** `sudo dnf install ./pulseglass-2.2.0-1.x86_64.rpm`
-- **Universal AppImage:** `chmod +x PulseGlass-2.2.0-x86_64.AppImage && ./PulseGlass-2.2.0-x86_64.AppImage`
-- **Arch / Universal Tarball:** Extract `pulseglass-2.2.0-linux-x86_64.tar.gz` and run `./pulseglass` (or `./install.sh` to add to your desktop menu)
+- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./pulseglass_2.2.1_amd64.deb`
+- **Fedora / RHEL / openSUSE:** `sudo dnf install ./pulseglass-2.2.1-1.x86_64.rpm`
+- **Universal AppImage:** `chmod +x PulseGlass-2.2.1-x86_64.AppImage && ./PulseGlass-2.2.1-x86_64.AppImage`
+- **Arch / Universal Tarball:** Extract `pulseglass-2.2.1-linux-x86_64.tar.gz` and run `./pulseglass` (or `./install.sh` to add to your desktop menu)
 - **Standalone Portable Binary:** `chmod +x pulseglass-linux-x86_64 && ./pulseglass-linux-x86_64`
 
 ### Build from Source (Windows & Linux)
