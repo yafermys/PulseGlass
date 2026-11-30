@@ -404,6 +404,9 @@ fn run_worker(
                 cached_disks = linux::probe_physical_disks();
             }
         }
+        if cached_disks.len() == 1 && cached_disks[0].total_gb < 1.0 && snap.storage.total_gb > 1.0 {
+            cached_disks[0].total_gb = snap.storage.total_gb;
+        }
         snap.storage.disks = cached_disks.clone();
         snap.storage.temperature_c = cached_disks.iter().find_map(|d| d.temperature_c);
         snap.storage.primary_interface = cached_disks

@@ -11,14 +11,18 @@ use crate::installer::{
 };
 use crate::models::{HardwareSnapshot, UpdateCheckResult};
 use crate::settings::{
-    color_to_hex, is_portable_mode, load_settings, parse_hex_color, save_settings, AppSettings,
+    color_to_hex, format_mem_pair, format_mem_single, format_ram_mb, format_speed, format_temp,
+    is_portable_mode, load_settings, parse_hex_color, save_settings, temp_unit_suffix, AppSettings,
 };
 use crate::telemetry::{kill_processes_by_pids, TelemetryHandle};
 use crate::updater::{
     check_app_update_only, download_and_apply_app_update, install_windows_updates,
     populate_os_updates,
 };
-use gauges::{draw_circular_gauge, draw_shadowed_osd_text, glass_card, measure_osd_text_size};
+use gauges::{
+    draw_circular_gauge, draw_shadowed_osd_text, glass_card, header_fullscreen_btn,
+    measure_osd_text_size,
+};
 use i18n::I18n;
 use media_theme::{
     extract_theme_from_rgba, pick_media_file, BackgroundMediaPlayer, ExtractedPalette,
@@ -130,6 +134,8 @@ pub struct PulseGlassApp {
     settings_saved_snapshot: AppSettings,
     mode: ViewMode,
     prev_non_summary_mode: ViewMode,
+    is_fullscreen: bool,
+    pre_fullscreen_mode: ViewMode,
     tab: DetailTab,
     ghost_mode: bool,
     positioned_initial: bool,
@@ -165,6 +171,7 @@ pub struct PulseGlassApp {
     // Updates state
     update_result: Arc<RwLock<Option<UpdateCheckResult>>>,
     checking_updates: Arc<std::sync::atomic::AtomicBool>,
+    installing_update: Arc<std::sync::atomic::AtomicBool>,
     update_action_msg: Arc<RwLock<String>>,
     last_update_check: Instant,
     startup_update_triggered: bool,
@@ -591,6 +598,8 @@ impl PulseGlassApp {
             settings_saved_snapshot: saved_copy,
             mode: initial_mode,
             prev_non_summary_mode: ViewMode::CompactWidget,
+            is_fullscreen: false,
+            pre_fullscreen_mode: ViewMode::DetailedWidget,
             tab: initial_tab,
             ghost_mode: false,
             positioned_initial: false,
@@ -615,6 +624,7 @@ impl PulseGlassApp {
             proc_group: true,
             update_result: Arc::new(RwLock::new(None)),
             checking_updates: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            installing_update: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_action_msg: Arc::new(RwLock::new(String::new())),
             last_update_check: Instant::now(),
             startup_update_triggered: false,
@@ -888,7 +898,33 @@ impl PulseGlassApp {
         }
     }
 
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        if self.is_fullscreen {
+            self.is_fullscreen = false;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            self.mode = self.pre_fullscreen_mode;
+            self.apply_window_geometry_with_focus(ctx, true);
+            self.raise_pending_frames = 4;
+        } else {
+            if self.mode == ViewMode::SummaryOsd {
+                self.pre_fullscreen_mode = self.prev_non_summary_mode;
+            } else {
+                self.pre_fullscreen_mode = self.mode;
+            }
+            self.is_fullscreen = true;
+            self.settings.desktop_pinned = false;
+            self.mode = ViewMode::FullWindow;
+            ctx.send_viewport_cmd(ViewportCommand::Resizable(true));
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+    }
+
     fn toggle_summary(&mut self, ctx: &egui::Context) {
+        if self.is_fullscreen {
+            self.is_fullscreen = false;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
         // Never send the app behind other windows when entering or exiting Summary OSD!
         if self.settings.desktop_pinned {
             self.settings.desktop_pinned = false;
@@ -1068,18 +1104,29 @@ impl PulseGlassApp {
             }
         }
         let font_q = (self.settings.summary_font_size.clamp(9.0, 28.0) * 10.0).round() as u64;
-        mask | (font_q << 24)
+        let unit_q: u64 = match self.settings.temp_unit.as_str() {
+            "F" | "f" => 1,
+            "K" | "k" => 2,
+            _ => 0,
+        };
+        mask | (font_q << 24) | (unit_q << 40)
     }
 
     fn build_summary_template_line(&self, igpu_avail: bool, tr: &I18n) -> String {
         let mut parts = Vec::new();
+        let tu = temp_unit_suffix(&self.settings.temp_unit);
+        let max_t = match self.settings.temp_unit.as_str() {
+            "K" | "k" => format!("399{}", tu),
+            "F" | "f" => format!("212{}", tu),
+            _ => format!("100{}", tu),
+        };
         if self.settings.sum_cpu_pct || self.settings.sum_cpu_temp {
             let mut s = String::from("CPU");
             if self.settings.sum_cpu_pct {
                 s.push_str(" 100%");
             }
             if self.settings.sum_cpu_temp {
-                s.push_str(" (100°C)");
+                s.push_str(&format!(" ({})", max_t));
             }
             parts.push(s);
         }
@@ -1089,7 +1136,7 @@ impl PulseGlassApp {
                 s.push_str(" 100%");
             }
             if self.settings.sum_gpu_temp {
-                s.push_str(" (100°C)");
+                s.push_str(&format!(" ({})", max_t));
             }
             parts.push(s);
         }
@@ -1100,7 +1147,7 @@ impl PulseGlassApp {
             parts.push("RAM 100%".to_string());
         }
         if self.settings.sum_ssd_temp {
-            parts.push("SSD 100°C".to_string());
+            parts.push(format!("SSD {}", max_t));
         }
         if self.settings.sum_gpu_watts {
             parts.push("GPU 999.9 W".to_string());
@@ -1119,37 +1166,45 @@ impl PulseGlassApp {
         }
     }
 
-    /// Restores exact original PulseGlass summary format: CPU 28% (52°C) • GPU 0% (41°C) • RAM 78% • SSD 56°C • FPS: --
+    /// Restores exact original PulseGlass summary format with customizable units and iGPU-only fallback.
     fn build_summary_line(&self, snap: &HardwareSnapshot, tr: &I18n) -> String {
         let mut parts = Vec::new();
+        let tu = &self.settings.temp_unit;
         if self.settings.sum_cpu_pct || self.settings.sum_cpu_temp {
             let mut s = String::from("CPU");
             if self.settings.sum_cpu_pct {
                 s.push_str(&format!(" {:.0}%", snap.cpu.usage_percent));
             }
             if self.settings.sum_cpu_temp {
-                s.push_str(&format!(" ({})", snap.cpu.temp_text()));
+                s.push_str(&format!(" ({})", format_temp(snap.cpu.temperature_c, tu)));
             }
             parts.push(s);
         }
+        // On iGPU-only systems (no discrete GPU), automatically use iGPU for the primary GPU metric!
+        let primary_gpu = if snap.gpu.is_available || !snap.igpu.is_available {
+            &snap.gpu
+        } else {
+            &snap.igpu
+        };
+        let gpu_used_igpu = !snap.gpu.is_available && snap.igpu.is_available;
         if self.settings.sum_gpu_pct || self.settings.sum_gpu_temp {
             let mut s = String::from("GPU");
             if self.settings.sum_gpu_pct {
-                s.push_str(&format!(" {:.0}%", snap.gpu.usage_percent));
+                s.push_str(&format!(" {:.0}%", primary_gpu.usage_percent));
             }
             if self.settings.sum_gpu_temp {
-                s.push_str(&format!(" ({})", snap.gpu.temp_text()));
+                s.push_str(&format!(" ({})", format_temp(primary_gpu.temperature_c, tu)));
             }
             parts.push(s);
         }
-        if self.settings.sum_igpu_pct && snap.igpu.is_available {
+        if self.settings.sum_igpu_pct && snap.igpu.is_available && !gpu_used_igpu {
             parts.push(format!("iGPU {:.0}%", snap.igpu.usage_percent));
         }
         if self.settings.sum_ram_pct {
             parts.push(format!("RAM {:.0}%", snap.ram.usage_percent));
         }
         if self.settings.sum_ssd_temp {
-            parts.push(format!("SSD {}", snap.storage.temp_text()));
+            parts.push(format!("SSD {}", format_temp(snap.storage.temperature_c, tu)));
         }
         if self.settings.sum_gpu_watts {
             parts.push(format!("GPU {}", snap.power.gpu_text()));
@@ -1330,12 +1385,24 @@ impl eframe::App for PulseGlassApp {
             self.clamp_pending_frames = 6;
         }
 
-        // Enforce strict screen bounds in ALL modes after startup, mode switches, resizes, or periodic safety checks
-        if self.win_drag.is_none() && (self.clamp_pending_frames > 0 || self.frame_count % 15 == 0) {
+        // Enforce strict screen bounds in ALL windowed modes (skip when Fullscreen so monitor bounds stay intact!)
+        if !self.is_fullscreen
+            && self.win_drag.is_none()
+            && (self.clamp_pending_frames > 0 || self.frame_count % 15 == 0)
+        {
             if self.clamp_pending_frames > 0 {
                 self.clamp_pending_frames -= 1;
             }
             self.clamp_current_win32_window(ctx);
+        }
+
+        // F11 toggles Fullscreen; Esc exits Fullscreen when not capturing a hotkey
+        if self.capturing_hotkey.is_none() {
+            let f11 = ctx.input(|i| i.key_pressed(egui::Key::F11));
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if f11 || (esc && self.is_fullscreen) {
+                self.toggle_fullscreen(ctx);
+            }
         }
 
         // Re-assert foreground Z-order after Summary OSD / Topmost toggle (runs after winit processes WindowLevel!)
@@ -1537,24 +1604,35 @@ impl eframe::App for PulseGlassApp {
             self.begin_window_drag(ctx);
         }
 
-        // 4. SUMMARY OSD MODE — ONLY selected values, ZERO chrome, transparent by default (optional bg & colors), FIXED size (zero jitter!)
+        // 4. SUMMARY OSD MODE — ONLY selected values, ZERO chrome, transparent by default (optional bg, text & outline colors), FIXED size!
         if self.mode == ViewMode::SummaryOsd {
             let osd_text_col = if self.settings.summary_custom_text_color {
                 parse_hex_color(&self.settings.summary_text_hex, text_col)
             } else {
                 text_col
             };
+            let osd_outline_col = if self.settings.summary_text_outline_enabled {
+                let oc = parse_hex_color(&self.settings.summary_text_outline_hex, Color32::BLACK);
+                Some(Color32::from_rgba_unmultiplied(oc.r(), oc.g(), oc.b(), 240))
+            } else {
+                None
+            };
             let osd_frame = if self.settings.summary_bg_enabled {
                 let bg_rgb =
                     parse_hex_color(&self.settings.summary_bg_hex, Color32::from_rgb(20, 14, 22));
                 let a = (self.settings.summary_bg_opacity.clamp(0.15, 1.0) * 255.0) as u8;
                 let fill = Color32::from_rgba_unmultiplied(bg_rgb.r(), bg_rgb.g(), bg_rgb.b(), a);
+                let pill_border = if self.settings.summary_text_outline_enabled
+                    && !self.settings.summary_text_outline_hex.eq_ignore_ascii_case("#000000")
+                {
+                    let oc = parse_hex_color(&self.settings.summary_text_outline_hex, secondary);
+                    Color32::from_rgba_unmultiplied(oc.r(), oc.g(), oc.b(), 150)
+                } else {
+                    Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 95)
+                };
                 egui::Frame::none()
                     .fill(fill)
-                    .stroke(Stroke::new(
-                        0.9_f32,
-                        Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 85),
-                    ))
+                    .stroke(Stroke::new(1.0_f32, pill_border))
                     .rounding(Rounding::same(10.0))
                     .outer_margin(egui::Margin::same(2.0))
                     .inner_margin(egui::Margin::symmetric(6.0, 2.0))
@@ -1581,8 +1659,14 @@ impl eframe::App for PulseGlassApp {
                     }
                     let line = self.build_summary_line(&snap, &tr);
                     let inner_box = (self.last_osd_size - pad_extra).max(Vec2::new(120.0, 22.0));
-                    let (_rect, resp) =
-                        draw_shadowed_osd_text(ui, &line, osd_text_col, font_sz, Some(inner_box));
+                    let (_rect, resp) = draw_shadowed_osd_text(
+                        ui,
+                        &line,
+                        osd_text_col,
+                        osd_outline_col,
+                        font_sz,
+                        Some(inner_box),
+                    );
                     if !self.ghost_mode && (resp.hovered() && primary_pressed) {
                         self.begin_window_drag(ctx);
                     }
@@ -1724,6 +1808,19 @@ impl eframe::App for PulseGlassApp {
                                 ctx.send_viewport_cmd(ViewportCommand::Close);
                             }
 
+                            // Fullscreen toggle button positioned cleanly between Minimize (—) and Close (×)
+                            let fs_tip = if self.is_fullscreen {
+                                tr.t("Tam Ekrandan Çık (F11 / Esc)", "Exit Fullscreen (F11 / Esc)")
+                            } else {
+                                tr.t("Tam Ekran (F11)", "Fullscreen (F11)")
+                            };
+                            let r = header_fullscreen_btn(ui, self.is_fullscreen, primary, secondary)
+                                .on_hover_text(fs_tip);
+                            btn_hovered |= r.hovered();
+                            if r.clicked() {
+                                self.toggle_fullscreen(ctx);
+                            }
+
                             let r = header_btn(ui, "—", false, primary, secondary)
                                 .on_hover_text(tr.t("Küçült", "Minimize"));
                             btn_hovered |= r.hovered();
@@ -1739,6 +1836,10 @@ impl eframe::App for PulseGlassApp {
                             let r = header_btn(ui, det_lbl, self.mode == ViewMode::DetailedWidget, primary, secondary);
                             btn_hovered |= r.hovered();
                             if r.clicked() {
+                                if self.is_fullscreen {
+                                    self.is_fullscreen = false;
+                                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                                }
                                 self.mode = if self.mode == ViewMode::DetailedWidget {
                                     ViewMode::CompactWidget
                                 } else {
@@ -1755,6 +1856,10 @@ impl eframe::App for PulseGlassApp {
                             let r = header_btn(ui, win_lbl, self.mode == ViewMode::FullWindow, primary, secondary);
                             btn_hovered |= r.hovered();
                             if r.clicked() {
+                                if self.is_fullscreen {
+                                    self.is_fullscreen = false;
+                                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                                }
                                 self.mode = if self.mode == ViewMode::FullWindow {
                                     ViewMode::CompactWidget
                                 } else {
@@ -1857,7 +1962,7 @@ impl eframe::App for PulseGlassApp {
                     ViewMode::SummaryOsd => {}
                 }
 
-                if wants_drag && !self.ghost_mode {
+                if wants_drag && !self.ghost_mode && !self.is_fullscreen {
                     self.begin_window_drag(ctx);
                 }
             });
@@ -1874,7 +1979,10 @@ impl PulseGlassApp {
         primary: Color32,
         secondary: Color32,
     ) -> bool {
-        // 4 Circular Gauges (matching original compact-widget.png)
+        // 4 Circular Gauges (matching original compact-widget.png, respecting user unit preferences!)
+        let tu = &self.settings.temp_unit;
+        let su = &self.settings.speed_unit;
+        let mu = &self.settings.mem_unit;
         ui.columns(4, |cols| {
             cols[0].vertical_centered(|ui| {
                 draw_circular_gauge(
@@ -1882,7 +1990,7 @@ impl PulseGlassApp {
                     76.0,
                     self.smoothed.cpu_pct,
                     "CPU",
-                    &snap.cpu.temp_text(),
+                    &format_temp(snap.cpu.temperature_c, tu),
                     secondary,
                     primary,
                     self.settings.cpu_use_thresh,
@@ -1900,25 +2008,30 @@ impl PulseGlassApp {
                 draw_circular_gauge(
                     ui,
                     76.0,
-                    self.smoothed.gpu_pct,
+                    if snap.gpu.is_available { self.smoothed.gpu_pct } else { 0.0 },
                     "GPU",
-                    &snap.gpu.temp_text(),
+                    &if snap.gpu.is_available {
+                        format_temp(snap.gpu.temperature_c, tu)
+                    } else {
+                        "N/A".to_string()
+                    },
                     secondary,
                     primary,
                     85.0,
                 );
                 ui.add_space(2.0);
                 ui.label(RichText::new(tr.t("Harici GPU", "Discrete GPU")).strong().size(11.0).color(Color32::from_rgb(255, 232, 224)));
-                ui.label(
-                    RichText::new(snap.gpu.vram_text())
-                        .size(10.5)
-                        .color(secondary),
-                );
+                let gpu_sub = if snap.gpu.is_available {
+                    format_mem_pair(snap.gpu.used_vram_gb, snap.gpu.total_vram_gb, mu)
+                } else {
+                    tr.t("Yok", "None").to_string()
+                };
+                ui.label(RichText::new(gpu_sub).size(10.5).color(secondary));
             });
 
             cols[2].vertical_centered(|ui| {
                 let igpu_temp = if snap.igpu.is_available {
-                    snap.igpu.temp_text()
+                    format_temp(snap.igpu.temperature_c, tu)
                 } else {
                     "N/A".to_string()
                 };
@@ -1937,15 +2050,14 @@ impl PulseGlassApp {
                 let sub = if snap.igpu.is_available {
                     if snap.igpu.dedicated_vram_gb < 0.5 && snap.igpu.shared_total_gb >= 0.1 {
                         format!(
-                            "{}: {:.1} / {:.1} GB",
+                            "{}: {}",
                             tr.t("Payl", "Shr"),
-                            snap.igpu.shared_used_gb,
-                            snap.igpu.shared_total_gb
+                            format_mem_pair(snap.igpu.shared_used_gb, snap.igpu.shared_total_gb, mu)
                         )
                     } else if snap.igpu.used_vram_gb >= 0.05 && snap.igpu.total_vram_gb >= 0.1 {
-                        format!("{:.1} / {:.1} GB", snap.igpu.used_vram_gb, snap.igpu.total_vram_gb)
+                        format_mem_pair(snap.igpu.used_vram_gb, snap.igpu.total_vram_gb, mu)
                     } else {
-                        snap.igpu.dedicated_vram_label()
+                        format_mem_single(snap.igpu.dedicated_vram_gb, mu)
                     }
                 } else {
                     tr.t("Yok", "None").to_string()
@@ -1954,7 +2066,9 @@ impl PulseGlassApp {
             });
 
             cols[3].vertical_centered(|ui| {
-                let ram_sub = if snap.ram.used_gb >= 1.0 {
+                let ram_sub = if mu == "MB" {
+                    format!("{:.0} MB", snap.ram.used_gb * 1024.0)
+                } else if snap.ram.used_gb >= 1.0 {
                     format!("{:.0} GB", snap.ram.used_gb.round())
                 } else {
                     format!("{:.0} MB", snap.ram.used_gb * 1024.0)
@@ -1971,11 +2085,12 @@ impl PulseGlassApp {
                 );
                 ui.add_space(2.0);
                 ui.label(RichText::new("RAM").strong().size(11.5).color(Color32::from_rgb(255, 232, 224)));
-                ui.label(
-                    RichText::new(format!("{:.1} / {:.0} GB", snap.ram.used_gb, snap.ram.installed_gb))
-                        .size(10.5)
-                        .color(secondary),
-                );
+                let ram_pair = if mu == "MB" {
+                    format!("{:.0} / {:.0} MB", snap.ram.used_gb * 1024.0, snap.ram.installed_gb * 1024.0)
+                } else {
+                    format!("{:.1} / {:.0} GB", snap.ram.used_gb, snap.ram.installed_gb)
+                };
+                ui.label(RichText::new(ram_pair).size(10.5).color(secondary));
             });
         });
 
@@ -1994,7 +2109,7 @@ impl PulseGlassApp {
                         "{}: %{:.0}  •  {}  •  GPU {} / {}: {}",
                         ssd_iface,
                         snap.storage.usage_percent,
-                        snap.storage.temp_text(),
+                        format_temp(snap.storage.temperature_c, tu),
                         snap.power.gpu_text(),
                         tr.t("Cihaz", "Sys"),
                         snap.power.device_text()
@@ -2008,8 +2123,9 @@ impl PulseGlassApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "↓ {:.2} MB/s    ↑ {:.2} MB/s",
-                        snap.network.download_mbps, snap.network.upload_mbps
+                        "↓ {}    ↑ {}",
+                        format_speed(snap.network.download_mbps, su),
+                        format_speed(snap.network.upload_mbps, su)
                     ))
                     .size(10.5)
                     .color(Color32::from_rgb(203, 213, 225)),
@@ -2095,7 +2211,10 @@ impl PulseGlassApp {
         primary: Color32,
         secondary: Color32,
     ) {
-        // 4 Rounded Gauge Cards matching detailed-overview.png
+        // 4 Rounded Gauge Cards matching detailed-overview.png (respecting user unit preferences!)
+        let tu = &self.settings.temp_unit;
+        let su = &self.settings.speed_unit;
+        let mu = &self.settings.mem_unit;
         ui.columns(4, |cols| {
             glass_card(&mut cols[0], secondary, |ui| {
                 ui.vertical_centered(|ui| {
@@ -2104,7 +2223,7 @@ impl PulseGlassApp {
                         82.0,
                         self.smoothed.cpu_pct,
                         "CPU",
-                        &snap.cpu.temp_text(),
+                        &format_temp(snap.cpu.temperature_c, tu),
                         secondary,
                         primary,
                         self.settings.cpu_use_thresh,
@@ -2127,23 +2246,32 @@ impl PulseGlassApp {
                     draw_circular_gauge(
                         ui,
                         82.0,
-                        self.smoothed.gpu_pct,
+                        if snap.gpu.is_available { self.smoothed.gpu_pct } else { 0.0 },
                         "GPU",
-                        &snap.gpu.temp_text(),
+                        &if snap.gpu.is_available {
+                            format_temp(snap.gpu.temperature_c, tu)
+                        } else {
+                            "N/A".to_string()
+                        },
                         secondary,
                         primary,
                         85.0,
                     );
                     ui.add_space(4.0);
                     ui.label(RichText::new(tr.t("Harici GPU", "Discrete GPU")).strong().size(11.0).color(Color32::from_rgb(255, 241, 235)));
-                    ui.label(RichText::new(snap.gpu.vram_text()).size(10.0).color(secondary));
+                    let gpu_sub = if snap.gpu.is_available {
+                        format_mem_pair(snap.gpu.used_vram_gb, snap.gpu.total_vram_gb, mu)
+                    } else {
+                        tr.t("Algılanmadı", "Not Detected").to_string()
+                    };
+                    ui.label(RichText::new(gpu_sub).size(10.0).color(secondary));
                 });
             });
 
             glass_card(&mut cols[2], secondary, |ui| {
                 ui.vertical_centered(|ui| {
                     let igpu_t = if snap.igpu.is_available {
-                        snap.igpu.temp_text()
+                        format_temp(snap.igpu.temperature_c, tu)
                     } else {
                         "N/A".to_string()
                     };
@@ -2162,15 +2290,14 @@ impl PulseGlassApp {
                     let sub = if snap.igpu.is_available {
                         if snap.igpu.dedicated_vram_gb < 0.5 && snap.igpu.shared_total_gb >= 0.1 {
                             format!(
-                                "{}: {:.1} / {:.1} GB",
+                                "{}: {}",
                                 tr.t("Payl", "Shr"),
-                                snap.igpu.shared_used_gb,
-                                snap.igpu.shared_total_gb
+                                format_mem_pair(snap.igpu.shared_used_gb, snap.igpu.shared_total_gb, mu)
                             )
                         } else if snap.igpu.used_vram_gb >= 0.05 && snap.igpu.total_vram_gb >= 0.1 {
-                            format!("{:.1} / {:.1} GB", snap.igpu.used_vram_gb, snap.igpu.total_vram_gb)
+                            format_mem_pair(snap.igpu.used_vram_gb, snap.igpu.total_vram_gb, mu)
                         } else {
-                            snap.igpu.dedicated_vram_label()
+                            format_mem_single(snap.igpu.dedicated_vram_gb, mu)
                         }
                     } else {
                         tr.t("Algılanmadı", "Not Detected").to_string()
@@ -2181,7 +2308,9 @@ impl PulseGlassApp {
 
             glass_card(&mut cols[3], secondary, |ui| {
                 ui.vertical_centered(|ui| {
-                    let ram_sub = if snap.ram.used_gb >= 1.0 {
+                    let ram_sub = if mu == "MB" {
+                        format!("{:.0} MB", snap.ram.used_gb * 1024.0)
+                    } else if snap.ram.used_gb >= 1.0 {
                         format!("{:.0} GB", snap.ram.used_gb.round())
                     } else {
                         format!("{:.0} MB", snap.ram.used_gb * 1024.0)
@@ -2198,11 +2327,12 @@ impl PulseGlassApp {
                     );
                     ui.add_space(4.0);
                     ui.label(RichText::new(tr.t("Bellek (RAM)", "Memory (RAM)")).strong().size(11.0).color(Color32::from_rgb(255, 241, 235)));
-                    ui.label(
-                        RichText::new(format!("{:.1} / {:.0} GB", snap.ram.used_gb, snap.ram.installed_gb))
-                            .size(10.0)
-                            .color(secondary),
-                    );
+                    let ram_pair = if mu == "MB" {
+                        format!("{:.0} / {:.0} MB", snap.ram.used_gb * 1024.0, snap.ram.installed_gb * 1024.0)
+                    } else {
+                        format!("{:.1} / {:.0} GB", snap.ram.used_gb, snap.ram.installed_gb)
+                    };
+                    ui.label(RichText::new(ram_pair).size(10.0).color(secondary));
                 });
             });
         });
@@ -2223,7 +2353,7 @@ impl PulseGlassApp {
                         ssd_iface,
                         snap.storage.usage_percent,
                         tr.t("Sıcaklık", "Temp"),
-                        snap.storage.temp_text(),
+                        format_temp(snap.storage.temperature_c, tu),
                     ))
                     .size(11.0)
                     .color(secondary),
@@ -2233,10 +2363,10 @@ impl PulseGlassApp {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{}: ↓{:.2}  ↑{:.2} MB/s",
+                        "{}: ↓{}   ↑{}",
                         tr.t("Ağ", "Net"),
-                        snap.network.download_mbps,
-                        snap.network.upload_mbps
+                        format_speed(snap.network.download_mbps, su),
+                        format_speed(snap.network.upload_mbps, su)
                     ))
                     .size(11.0)
                     .color(Color32::from_rgb(203, 213, 225)),
@@ -2341,6 +2471,8 @@ impl PulseGlassApp {
         primary: Color32,
         secondary: Color32,
     ) {
+        let tu = &self.settings.temp_unit;
+        let mu = &self.settings.mem_unit;
         glass_card(ui, secondary, |ui| {
             ui.label(RichText::new(tr.t("İŞLEMCİ (CPU)", "PROCESSOR (CPU)")).strong().size(11.0).color(secondary));
             ui.label(RichText::new(&snap.cpu.name).strong().size(13.0).color(Color32::from_rgb(255, 241, 235)));
@@ -2355,7 +2487,7 @@ impl PulseGlassApp {
                     tr.t("Kullanım", "Usage"),
                     snap.cpu.usage_percent,
                     tr.t("Sıcaklık", "Temp"),
-                    snap.cpu.temp_text()
+                    format_temp(snap.cpu.temperature_c, tu)
                 ))
                 .size(11.0)
                 .color(Color32::from_rgb(203, 213, 225)),
@@ -2422,15 +2554,15 @@ impl PulseGlassApp {
 
         glass_card(ui, secondary, |ui| {
             ui.label(RichText::new(tr.t("HARİCİ EKRAN KARTI (dGPU)", "DISCRETE GPU")).strong().size(11.0).color(secondary));
-            ui.label(RichText::new(if snap.gpu.name.is_empty() { "N/A" } else { &snap.gpu.name }).strong().size(13.0).color(Color32::from_rgb(255, 241, 235)));
+            ui.label(RichText::new(if snap.gpu.name.is_empty() { tr.t("Algılanmadı", "Not Detected") } else { &snap.gpu.name }).strong().size(13.0).color(Color32::from_rgb(255, 241, 235)));
             ui.label(
                 RichText::new(format!(
                     "VRAM: {}   |   {}: {:.0}%   |   {}: {}   |   {}: {}\n{}: {}   |   Fan: {}   |   {}: {}",
-                    snap.gpu.vram_text(),
+                    format_mem_pair(snap.gpu.used_vram_gb, snap.gpu.total_vram_gb, mu),
                     tr.t("Kullanım", "Usage"),
                     snap.gpu.usage_percent,
                     tr.t("Sıcaklık", "Temp"),
-                    snap.gpu.temp_text(),
+                    format_temp(snap.gpu.temperature_c, tu),
                     tr.t("Güç", "Power"),
                     snap.gpu.power_text(),
                     tr.t("Saat Hızı", "Clock"),
@@ -2450,10 +2582,10 @@ impl PulseGlassApp {
             glass_card(ui, secondary, |ui| {
                 ui.label(RichText::new(tr.t("DAHİLİ GPU (iGPU)", "INTEGRATED GPU")).strong().size(11.0).color(secondary));
                 ui.label(RichText::new(&snap.igpu.name).strong().size(12.5).color(Color32::from_rgb(255, 241, 235)));
+                let temp_base = format_temp(snap.igpu.temperature_c, tu);
                 let temp_disp = match (&snap.igpu.temperature_c, &snap.igpu.sensor_note) {
-                    (Some(t), Some(note)) => format!("{:.0}°C ({})", t, note),
-                    (Some(t), None) => format!("{:.0}°C", t),
-                    _ => "--°C".to_string(),
+                    (Some(_), Some(note)) => format!("{} ({})", temp_base, note),
+                    _ => temp_base,
                 };
                 ui.label(
                     RichText::new(format!(
@@ -2467,9 +2599,9 @@ impl PulseGlassApp {
                         tr.t("Güç", "Power"),
                         snap.igpu.power_text(),
                         tr.t("Adanmış VRAM", "Dedicated VRAM"),
-                        snap.igpu.dedicated_vram_label(),
+                        format_mem_single(snap.igpu.dedicated_vram_gb, mu),
                         tr.t("Paylaşılan Bellek", "Shared Memory"),
-                        snap.igpu.shared_mem_text(),
+                        format_mem_pair(snap.igpu.shared_used_gb, snap.igpu.shared_total_gb, mu),
                         tr.t("Sürücü", "Driver"),
                         if snap.igpu.driver_version.is_empty() { "N/A" } else { &snap.igpu.driver_version }
                     ))
@@ -2559,12 +2691,17 @@ impl PulseGlassApp {
                             .show(ui, |ui| {
                                 ui.label(RichText::new(&d.interface_label).strong().size(10.0).color(secondary));
                             });
+                        let size_part = if d.total_gb >= 1.0 {
+                            format!("  •  {:.0} GB", d.total_gb)
+                        } else {
+                            String::new()
+                        };
                         ui.label(
                             RichText::new(format!(
-                                "{}  •  {:.0} GB  •  {}",
+                                "{}{}  •  {}",
                                 d.media_type,
-                                d.total_gb,
-                                d.temp_text()
+                                size_part,
+                                format_temp(d.temperature_c, tu)
                             ))
                             .size(11.0)
                             .color(Color32::from_rgb(203, 213, 225)),
@@ -2784,11 +2921,15 @@ impl PulseGlassApp {
                         );
                         ui.add_sized(
                             [col_ram, 16.0],
-                            egui::Label::new(RichText::new(p.ram_text()).size(11.0)),
+                            egui::Label::new(
+                                RichText::new(format_ram_mb(p.ram_mb, &self.settings.mem_unit)).size(11.0),
+                            ),
                         );
                         ui.add_sized(
                             [col_disk, 16.0],
-                            egui::Label::new(RichText::new(format!("{:.1} MB/s", p.disk_mbps)).size(11.0)),
+                            egui::Label::new(
+                                RichText::new(format_speed(p.disk_mbps, &self.settings.speed_unit)).size(11.0),
+                            ),
                         );
                     });
                 })
@@ -3218,12 +3359,57 @@ impl PulseGlassApp {
             });
         }
 
-        // Live mini-preview of the Summary OSD appearance
+        ui.checkbox(
+            &mut self.settings.summary_text_outline_enabled,
+            tr.t(
+                "Yazı çerçevesi / kenarlık kullan",
+                "Enable text outline / border",
+            ),
+        );
+        if self.settings.summary_text_outline_enabled {
+            ui.horizontal(|ui| {
+                let mut out_col =
+                    parse_hex_color(&self.settings.summary_text_outline_hex, Color32::BLACK);
+                if egui::color_picker::color_edit_button_srgba(
+                    ui,
+                    &mut out_col,
+                    egui::color_picker::Alpha::Opaque,
+                )
+                .changed()
+                {
+                    self.settings.summary_text_outline_hex = color_to_hex(out_col);
+                }
+                ui.label(
+                    RichText::new(tr.t("Çerçeve / Kenarlık Rengi:", "Outline / Border Color:"))
+                        .size(11.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.settings.summary_text_outline_hex)
+                        .desired_width(74.0),
+                );
+            });
+        }
+
+        // Live mini-preview of the Summary OSD appearance (with real 8-dir text border!)
         ui.add_space(3.0);
         let prev_txt_col = if self.settings.summary_custom_text_color {
             parse_hex_color(&self.settings.summary_text_hex, self.text_base_color())
         } else {
             self.text_base_color()
+        };
+        let prev_outline = if self.settings.summary_text_outline_enabled {
+            let oc = parse_hex_color(&self.settings.summary_text_outline_hex, Color32::BLACK);
+            Some(Color32::from_rgba_unmultiplied(oc.r(), oc.g(), oc.b(), 240))
+        } else {
+            None
+        };
+        let prev_border = if self.settings.summary_text_outline_enabled
+            && !self.settings.summary_text_outline_hex.eq_ignore_ascii_case("#000000")
+        {
+            let oc = parse_hex_color(&self.settings.summary_text_outline_hex, secondary);
+            Color32::from_rgba_unmultiplied(oc.r(), oc.g(), oc.b(), 150)
+        } else {
+            Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 95)
         };
         let prev_frame = if self.settings.summary_bg_enabled {
             let bg = parse_hex_color(
@@ -3233,12 +3419,9 @@ impl PulseGlassApp {
             let a = (self.settings.summary_bg_opacity.clamp(0.15, 1.0) * 255.0) as u8;
             egui::Frame::none()
                 .fill(Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), a))
-                .stroke(Stroke::new(
-                    0.8_f32,
-                    Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), 85),
-                ))
+                .stroke(Stroke::new(0.9_f32, prev_border))
                 .rounding(Rounding::same(8.0))
-                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
         } else {
             egui::Frame::none()
                 .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 8))
@@ -3247,15 +3430,23 @@ impl PulseGlassApp {
                     Color32::from_rgba_unmultiplied(255, 255, 255, 24),
                 ))
                 .rounding(Rounding::same(8.0))
-                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
         };
+        let sample_line = format!(
+            "CPU 42% ({})  •  GPU 12% ({})  •  RAM 68%  •  FPS: 144",
+            format_temp(Some(58.0), &self.settings.temp_unit),
+            format_temp(Some(47.0), &self.settings.temp_unit),
+        );
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr.t("Önizleme:", "Preview:")).size(10.5).color(Color32::GRAY));
             prev_frame.show(ui, |ui| {
-                ui.label(
-                    RichText::new("CPU 42% (58°C)  •  GPU 12% (47°C)  •  RAM 68%  •  FPS: 144")
-                        .size(self.settings.summary_font_size.clamp(10.0, 16.0))
-                        .color(prev_txt_col),
+                let _ = draw_shadowed_osd_text(
+                    ui,
+                    &sample_line,
+                    prev_txt_col,
+                    prev_outline,
+                    self.settings.summary_font_size.clamp(10.0, 15.0),
+                    None,
                 );
             });
         });
@@ -3558,6 +3749,52 @@ impl PulseGlassApp {
             {
                 let _ = set_autostart(self.autostart_enabled);
             }
+
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(tr.t("ÖLÇÜM BİRİMLERİ (OPSİYONEL)", "MEASUREMENT UNITS (OPTIONAL)"))
+                    .strong()
+                    .size(10.5)
+                    .color(secondary),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr.t("Sıcaklık:", "Temperature:")).size(11.0));
+                for (code, lbl) in [
+                    ("C", tr.t("Santigrat (°C)", "Celsius (°C)")),
+                    ("F", tr.t("Fahrenheit (°F)", "Fahrenheit (°F)")),
+                    ("K", "Kelvin (K)"),
+                ] {
+                    if ui
+                        .selectable_label(self.settings.temp_unit.eq_ignore_ascii_case(code), lbl)
+                        .clicked()
+                    {
+                        self.settings.temp_unit = code.to_string();
+                        self.osd_layout_key = 0;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr.t("Ağ / Disk Hızı:", "Net / Disk Speed:")).size(11.0));
+                for unit in ["MB/s", "Mbps", "KB/s"] {
+                    if ui
+                        .selectable_label(self.settings.speed_unit == unit, unit)
+                        .clicked()
+                    {
+                        self.settings.speed_unit = unit.to_string();
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr.t("Bellek:", "Memory:")).size(11.0));
+                for unit in ["GB", "MB"] {
+                    if ui
+                        .selectable_label(self.settings.mem_unit == unit, unit)
+                        .clicked()
+                    {
+                        self.settings.mem_unit = unit.to_string();
+                    }
+                }
+            });
         });
 
         ui.add_space(6.0);
@@ -3626,21 +3863,34 @@ impl PulseGlassApp {
         secondary: Color32,
     ) {
         let is_checking = self.checking_updates.load(Ordering::Relaxed);
+        let is_installing = self.installing_update.load(Ordering::Relaxed);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!is_checking, egui::Button::new(tr.t("Şimdi Denetle", "Check Now")))
+                .add_enabled(
+                    !is_checking && !is_installing,
+                    egui::Button::new(tr.t("Şimdi Denetle", "Check Now")),
+                )
                 .clicked()
             {
                 self.trigger_update_check(ctx);
             }
-            ui.label(
-                RichText::new(tr.t(
-                    "Açılışta ve 6 saatte bir otomatik denetlenir.",
-                    "Checked automatically at startup and every 6 hours.",
-                ))
-                .size(10.5)
-                .color(Color32::GRAY),
-            );
+            if is_checking {
+                ui.spinner();
+                ui.label(
+                    RichText::new(tr.t("Güncellemeler denetleniyor...", "Checking for updates..."))
+                        .size(10.5)
+                        .color(secondary),
+                );
+            } else {
+                ui.label(
+                    RichText::new(tr.t(
+                        "Açılışta ve 6 saatte bir otomatik denetlenir.",
+                        "Checked automatically at startup and every 6 hours.",
+                    ))
+                    .size(10.5)
+                    .color(Color32::GRAY),
+                );
+            }
         });
 
         ui.add_space(6.0);
@@ -3651,9 +3901,30 @@ impl PulseGlassApp {
             .map(|g| g.clone())
             .unwrap_or_default();
 
-        if !action_msg.is_empty() {
-            ui.label(RichText::new(action_msg).color(secondary).strong());
-            ui.add_space(4.0);
+        if is_installing || !action_msg.is_empty() {
+            glass_card(ui, primary, |ui| {
+                ui.horizontal(|ui| {
+                    if is_installing {
+                        ui.spinner();
+                    }
+                    let banner_txt = if !action_msg.is_empty() {
+                        action_msg.clone()
+                    } else {
+                        tr.t(
+                            "Şu anda güncelleme yapılıyor, lütfen bekleyin...",
+                            "Updating right now, please wait...",
+                        )
+                        .to_string()
+                    };
+                    ui.label(
+                        RichText::new(banner_txt)
+                            .color(if is_installing { primary } else { secondary })
+                            .strong()
+                            .size(11.5),
+                    );
+                });
+            });
+            ui.add_space(6.0);
         }
 
         if let Some(res) = res_opt {
@@ -3665,13 +3936,34 @@ impl PulseGlassApp {
                 );
                 ui.label(&res.app_status_msg);
                 if res.app_update_available && !res.app_download_url.is_empty() {
+                    let btn_txt = if is_installing {
+                        tr.t("Şu anda güncelleme yapılıyor...", "Updating right now...")
+                    } else {
+                        tr.t(
+                            "Onayla ve PulseGlass Güncellemesini Kur",
+                            "Confirm & Install PulseGlass Update",
+                        )
+                    };
                     if ui
-                        .button(RichText::new(tr.t("Onayla ve PulseGlass Güncellemesini Kur", "Confirm & Install PulseGlass Update")).color(primary))
+                        .add_enabled(
+                            !is_installing,
+                            egui::Button::new(RichText::new(btn_txt).strong().color(primary)),
+                        )
                         .clicked()
                     {
+                        self.installing_update.store(true, Ordering::SeqCst);
+                        if let Ok(mut g) = self.update_action_msg.write() {
+                            *g = tr
+                                .t(
+                                    "Şu anda PulseGlass güncellemesi indiriliyor ve kuruluyor, lütfen bekleyin...",
+                                    "Downloading & installing PulseGlass update right now, please wait...",
+                                )
+                                .to_string();
+                        }
                         let url = res.app_download_url.clone();
                         let en = tr.en;
                         let msg_arc = Arc::clone(&self.update_action_msg);
+                        let inst_flag = Arc::clone(&self.installing_update);
                         let ctx_bg = ctx.clone();
                         std::thread::spawn(move || {
                             let res_msg = match download_and_apply_app_update(&url, en) {
@@ -3684,6 +3976,7 @@ impl PulseGlassApp {
                             if let Ok(mut g) = msg_arc.write() {
                                 *g = res_msg;
                             }
+                            inst_flag.store(false, Ordering::SeqCst);
                             ctx_bg.request_repaint();
                         });
                     }
@@ -3707,18 +4000,37 @@ impl PulseGlassApp {
                     for u in &res.important_updates {
                         ui.label(RichText::new(format!("• {} ({:.1} MB)", u.title, u.size_mb)).size(11.0));
                     }
+                    let btn_txt = if is_installing {
+                        tr.t("Şu anda güncelleme yapılıyor...", "Updating right now...")
+                    } else {
+                        tr.t(
+                            "Onayla ve Önemli Güncellemeleri Kur",
+                            "Confirm & Install Important Updates",
+                        )
+                    };
                     if ui
-                        .button(tr.t("Onayla ve Önemli Güncellemeleri Kur", "Confirm & Install Important Updates"))
+                        .add_enabled(!is_installing, egui::Button::new(btn_txt))
                         .clicked()
                     {
+                        self.installing_update.store(true, Ordering::SeqCst);
+                        if let Ok(mut g) = self.update_action_msg.write() {
+                            *g = tr
+                                .t(
+                                    "Şu anda önemli sistem güncellemeleri indiriliyor ve kuruluyor, lütfen bekleyin...",
+                                    "Downloading & installing important system updates right now, please wait...",
+                                )
+                                .to_string();
+                        }
                         let en = tr.en;
                         let msg_arc = Arc::clone(&self.update_action_msg);
+                        let inst_flag = Arc::clone(&self.installing_update);
                         let ctx_bg = ctx.clone();
                         std::thread::spawn(move || {
                             let m = install_windows_updates(false, en);
                             if let Ok(mut g) = msg_arc.write() {
                                 *g = m;
                             }
+                            inst_flag.store(false, Ordering::SeqCst);
                             ctx_bg.request_repaint();
                         });
                     }
@@ -3730,25 +4042,47 @@ impl PulseGlassApp {
                     for u in &res.optional_updates {
                         ui.label(RichText::new(format!("• {} ({:.1} MB)", u.title, u.size_mb)).size(11.0));
                     }
+                    let btn_txt = if is_installing {
+                        tr.t("Şu anda güncelleme yapılıyor...", "Updating right now...")
+                    } else {
+                        tr.t(
+                            "Onayla ve İsteğe Bağlı Güncellemeleri de Kur",
+                            "Confirm & Install Optional Updates Too",
+                        )
+                    };
                     if ui
-                        .button(tr.t("Onayla ve İsteğe Bağlı Güncellemeleri de Kur", "Confirm & Install Optional Updates Too"))
+                        .add_enabled(!is_installing, egui::Button::new(btn_txt))
                         .clicked()
                     {
+                        self.installing_update.store(true, Ordering::SeqCst);
+                        if let Ok(mut g) = self.update_action_msg.write() {
+                            *g = tr
+                                .t(
+                                    "Şu anda isteğe bağlı sistem güncellemeleri indiriliyor ve kuruluyor, lütfen bekleyin...",
+                                    "Downloading & installing optional system updates right now, please wait...",
+                                )
+                                .to_string();
+                        }
                         let en = tr.en;
                         let msg_arc = Arc::clone(&self.update_action_msg);
+                        let inst_flag = Arc::clone(&self.installing_update);
                         let ctx_bg = ctx.clone();
                         std::thread::spawn(move || {
                             let m = install_windows_updates(true, en);
                             if let Ok(mut g) = msg_arc.write() {
                                 *g = m;
                             }
+                            inst_flag.store(false, Ordering::SeqCst);
                             ctx_bg.request_repaint();
                         });
                     }
                 }
             });
         } else {
-            ui.label(tr.t("Güncellemeler denetleniyor...", "Checking for updates..."));
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr.t("Güncellemeler denetleniyor...", "Checking for updates..."));
+            });
         }
     }
 }

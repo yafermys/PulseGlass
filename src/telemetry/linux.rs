@@ -262,14 +262,28 @@ pub fn poll_gpu_linux(dgpu: &mut GpuInfo, igpu: &mut GpuInfo) {
                 }
                 if let Ok(hwmons) = fs::read_dir(dev.join("hwmon")) {
                     for hm in hwmons.flatten() {
-                        if let Ok(t) = fs::read_to_string(hm.path().join("temp1_input")) {
-                            if let Ok(mc) = t.trim().parse::<f32>() {
-                                target.temperature_c = Some((mc / 1000.0).round());
+                        for tf in ["temp1_input", "temp2_input"] {
+                            if target.temperature_c.is_none() {
+                                if let Ok(t) = fs::read_to_string(hm.path().join(tf)) {
+                                    if let Ok(mc) = t.trim().parse::<f32>() {
+                                        let c = (mc / 1000.0).round();
+                                        if (10.0..=125.0).contains(&c) {
+                                            target.temperature_c = Some(c);
+                                        }
+                                    }
+                                }
                             }
                         }
-                        if let Ok(pw) = fs::read_to_string(hm.path().join("power1_average")) {
-                            if let Ok(uw) = pw.trim().parse::<f32>() {
-                                target.power_watts = Some(uw / 1_000_000.0);
+                        for pf in ["power1_average", "power1_input"] {
+                            if target.power_watts.is_none() {
+                                if let Ok(pw) = fs::read_to_string(hm.path().join(pf)) {
+                                    if let Ok(uw) = pw.trim().parse::<f32>() {
+                                        let w = uw / 1_000_000.0;
+                                        if (0.1..=600.0).contains(&w) {
+                                            target.power_watts = Some(w);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -278,6 +292,9 @@ pub fn poll_gpu_linux(dgpu: &mut GpuInfo, igpu: &mut GpuInfo) {
                 igpu.is_available = true;
                 igpu.is_integrated = true;
                 igpu.name = "Intel Integrated Graphics".to_string();
+                if let Ok(clk) = fs::read_to_string(entry.path().join("gt_cur_freq_mhz")) {
+                    igpu.clock_mhz = clk.trim().parse().ok();
+                }
             }
         }
     }

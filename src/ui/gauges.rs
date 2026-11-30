@@ -115,6 +115,7 @@ pub fn draw_shadowed_osd_text(
     ui: &mut Ui,
     text: &str,
     color: Color32,
+    outline_color: Option<Color32>,
     font_size: f32,
     fixed_box: Option<Vec2>,
 ) -> (Rect, egui::Response) {
@@ -122,25 +123,82 @@ pub fn draw_shadowed_osd_text(
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), font.clone(), color);
-    let natural = galley.size() + Vec2::new(12.0, 8.0);
+    let natural = galley.size() + Vec2::new(14.0, 10.0);
     let size = match fixed_box {
         Some(fb) => Vec2::new(fb.x.max(natural.x), fb.y.max(natural.y)),
         None => natural,
     };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    let pos = rect.min + Vec2::new(6.0, ((rect.height() - galley.size().y) * 0.5).max(2.0));
+    let pos = rect.min + Vec2::new(7.0, ((rect.height() - galley.size().y) * 0.5).max(2.0));
     let painter = ui.painter();
 
-    // Crisp multi-offset black outline shadow so transparent OSD is legible on any screen
-    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.2, 1.2)] {
-        painter.text(
-            pos + Vec2::new(dx, dy),
-            egui::Align2::LEFT_TOP,
-            text,
-            font.clone(),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 235),
-        );
+    // Crisp 8-direction full text outline/border with customizable color so every glyph pops cleanly
+    if let Some(oc) = outline_color {
+        let stroke_px = if font_size >= 18.0 { 1.35 } else { 1.05 };
+        for (dx, dy) in [
+            (-stroke_px, 0.0),
+            (stroke_px, 0.0),
+            (0.0, -stroke_px),
+            (0.0, stroke_px),
+            (-stroke_px, -stroke_px),
+            (stroke_px, -stroke_px),
+            (-stroke_px, stroke_px),
+            (stroke_px, stroke_px),
+        ] {
+            painter.text(
+                pos + Vec2::new(dx, dy),
+                egui::Align2::LEFT_TOP,
+                text,
+                font.clone(),
+                oc,
+            );
+        }
     }
     painter.text(pos, egui::Align2::LEFT_TOP, text, font, color);
     (rect, resp)
+}
+
+/// Crisp vector Fullscreen / Restore header button (never shows missing font glyphs on Windows or Linux).
+pub fn header_fullscreen_btn(
+    ui: &mut Ui,
+    is_fullscreen: bool,
+    primary: Color32,
+    secondary: Color32,
+) -> egui::Response {
+    let fill = if is_fullscreen {
+        Color32::from_rgb(68, 30, 44)
+    } else {
+        Color32::from_rgb(40, 32, 44)
+    };
+    let stroke = if is_fullscreen {
+        Stroke::new(1.0_f32, primary)
+    } else {
+        Stroke::new(0.8_f32, Color32::from_rgb(62, 50, 66))
+    };
+    let icon_col = if is_fullscreen {
+        secondary
+    } else {
+        Color32::from_rgb(241, 224, 222)
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+    let painter = ui.painter();
+    let actual_fill = if resp.hovered() {
+        Color32::from_rgb(76, 32, 48)
+    } else {
+        fill
+    };
+    painter.rect(rect, Rounding::same(7.0), actual_fill, stroke);
+    let c = rect.center();
+    if is_fullscreen {
+        // Overlapping restore squares
+        let back = Rect::from_center_size(c + Vec2::new(1.5, -1.5), Vec2::splat(6.5));
+        let front = Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(6.5));
+        painter.rect_stroke(back, Rounding::same(1.0), Stroke::new(1.1_f32, icon_col));
+        painter.rect(front, Rounding::same(1.0), actual_fill, Stroke::new(1.1_f32, icon_col));
+    } else {
+        // Crisp single square (fullscreen / maximize)
+        let sq = Rect::from_center_size(c, Vec2::splat(8.5));
+        painter.rect_stroke(sq, Rounding::same(1.2), Stroke::new(1.2_f32, icon_col));
+    }
+    resp
 }

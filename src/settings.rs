@@ -14,6 +14,11 @@ pub struct AppSettings {
     pub summary_bg_opacity: f32,
     pub summary_custom_text_color: bool,
     pub summary_text_hex: String,
+    pub summary_text_outline_enabled: bool,
+    pub summary_text_outline_hex: String,
+    pub temp_unit: String,
+    pub speed_unit: String,
+    pub mem_unit: String,
     pub refresh_ms: u64,
     pub primary_hex: String,
     pub secondary_hex: String,
@@ -64,6 +69,11 @@ impl Default for AppSettings {
             summary_bg_opacity: 0.78,
             summary_custom_text_color: false,
             summary_text_hex: "#FFF1EB".to_string(),
+            summary_text_outline_enabled: true,
+            summary_text_outline_hex: "#000000".to_string(),
+            temp_unit: "C".to_string(),
+            speed_unit: "MB/s".to_string(),
+            mem_unit: "GB".to_string(),
             refresh_ms: 1000,
             primary_hex: "#FF4D6D".to_string(),
             secondary_hex: "#FFB085".to_string(),
@@ -169,6 +179,87 @@ pub fn color_to_hex(c: egui::Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }
 
+pub fn format_temp(temp_c: Option<f32>, unit: &str) -> String {
+    match temp_c {
+        Some(c) => match unit {
+            "F" | "f" => format!("{:.0}°F", c * 9.0 / 5.0 + 32.0),
+            "K" | "k" => format!("{:.0} K", c + 273.15),
+            _ => format!("{:.0}°C", c),
+        },
+        None => match unit {
+            "F" | "f" => "--°F".to_string(),
+            "K" | "k" => "-- K".to_string(),
+            _ => "--°C".to_string(),
+        },
+    }
+}
+
+pub fn temp_unit_suffix(unit: &str) -> &'static str {
+    match unit {
+        "F" | "f" => "°F",
+        "K" | "k" => " K",
+        _ => "°C",
+    }
+}
+
+pub fn format_speed(mb_per_sec: f32, unit: &str) -> String {
+    match unit {
+        "Mbps" => format!("{:.1} Mbps", mb_per_sec * 8.0),
+        "KB/s" => format!("{:.0} KB/s", mb_per_sec * 1024.0),
+        _ => format!("{:.2} MB/s", mb_per_sec),
+    }
+}
+
+pub fn format_mem_single(gb: f32, unit: &str) -> String {
+    match unit {
+        "MB" => format!("{:.0} MB", gb * 1024.0),
+        _ => {
+            if gb >= 0.95 {
+                format!("{:.1} GB", gb)
+            } else if gb > 0.005 {
+                format!("{:.0} MB", (gb * 1024.0).round())
+            } else {
+                "N/A".to_string()
+            }
+        }
+    }
+}
+
+pub fn format_mem_pair(used_gb: f32, total_gb: f32, unit: &str) -> String {
+    if total_gb <= 0.01 && used_gb <= 0.01 {
+        return "N/A".to_string();
+    }
+    match unit {
+        "MB" => {
+            if total_gb > 0.01 {
+                format!("{:.0} / {:.0} MB", used_gb * 1024.0, total_gb * 1024.0)
+            } else {
+                format!("{:.0} MB", used_gb * 1024.0)
+            }
+        }
+        _ => {
+            if total_gb > 0.01 {
+                format!("{:.1} / {:.1} GB", used_gb, total_gb)
+            } else {
+                format!("{:.2} GB", used_gb)
+            }
+        }
+    }
+}
+
+pub fn format_ram_mb(mb: f32, unit: &str) -> String {
+    match unit {
+        "MB" => format!("{:.0} MB", mb),
+        _ => {
+            if mb >= 1024.0 {
+                format!("{:.2} GB", mb / 1024.0)
+            } else {
+                format!("{:.0} MB", mb)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +269,22 @@ mod tests {
         let c = parse_hex_color("#FF4D6D", egui::Color32::WHITE);
         assert_eq!(c, egui::Color32::from_rgb(255, 77, 109));
         assert_eq!(color_to_hex(c), "#FF4D6D");
+    }
+
+    #[test]
+    fn unit_conversions_are_accurate() {
+        assert_eq!(format_temp(Some(0.0), "C"), "0°C");
+        assert_eq!(format_temp(Some(0.0), "F"), "32°F");
+        assert_eq!(format_temp(Some(0.0), "K"), "273 K");
+        assert_eq!(format_temp(Some(100.0), "F"), "212°F");
+        assert_eq!(format_temp(Some(100.0), "K"), "373 K");
+        assert_eq!(format_temp(None, "F"), "--°F");
+        assert_eq!(format_temp(None, "K"), "-- K");
+        assert_eq!(format_speed(10.0, "MB/s"), "10.00 MB/s");
+        assert_eq!(format_speed(10.0, "Mbps"), "80.0 Mbps");
+        assert_eq!(format_speed(1.5, "KB/s"), "1536 KB/s");
+        assert_eq!(format_mem_pair(1.0, 8.0, "GB"), "1.0 / 8.0 GB");
+        assert_eq!(format_mem_pair(1.0, 8.0, "MB"), "1024 / 8192 MB");
     }
 
     #[test]
@@ -194,5 +301,10 @@ mod tests {
         assert!((back.summary_bg_opacity - 0.78).abs() < 0.01);
         assert!(!back.summary_custom_text_color);
         assert_eq!(back.summary_text_hex, "#FFF1EB");
+        assert!(back.summary_text_outline_enabled);
+        assert_eq!(back.summary_text_outline_hex, "#000000");
+        assert_eq!(back.temp_unit, "C");
+        assert_eq!(back.speed_unit, "MB/s");
+        assert_eq!(back.mem_unit, "GB");
     }
 }
