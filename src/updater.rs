@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
-const GITHUB_LATEST_API: &str = "https://api.github.com/repos/yafermys/PulseGlass/releases/latest";
+const GITHUB_LATEST_API: &str = "https://api.github.com/repos/yafermys/babbs/releases/latest";
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {

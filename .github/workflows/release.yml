@@ -73,7 +73,7 @@ jobs:
           Priority: optional
           Architecture: amd64
           Depends: libc6, libgl1, libxkbcommon0
-          Maintainer: yafermys <https://github.com/yafermys/PulseGlass>
+          Maintainer: yafermys <https://github.com/yafermys/babbs>
           Description: Lightweight glassmorphic hardware monitor, OSD strip & system utility
           EOF
           dpkg-deb --build --root-owner-group "$DEB_DIR" "dist/babbs_${VER}_amd64.deb"
@@ -87,7 +87,7 @@ jobs:
           Release:        1%{?dist}
           Summary:        Lightweight glassmorphic hardware monitor & OSD overlay
           License:        MIT
-          URL:            https://github.com/yafermys/PulseGlass
+          URL:            https://github.com/yafermys/babbs
           %global debug_package %{nil}
 
           %description

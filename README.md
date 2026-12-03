@@ -50,12 +50,12 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full s
 
 ### Windows
 - **Option A — System Installer (Windows Installed Apps & Start Menu):**
-  Download and run `babbs-Setup.exe` from [**Releases**](https://github.com/yafermys/PulseGlass/releases) (also lets you extract Portable mode).
+  Download and run `babbs-Setup.exe` from [**Releases**](https://github.com/yafermys/babbs/releases) (also lets you extract Portable mode).
 - **Option B — Portable (Single Executable):**
-  Download `babbs.exe` from [**Releases**](https://github.com/yafermys/PulseGlass/releases) and run it directly. You can also install it into Windows Apps anytime from **Settings → Install to OS Apps**.
+  Download `babbs.exe` from [**Releases**](https://github.com/yafermys/babbs/releases) and run it directly. You can also install it into Windows Apps anytime from **Settings → Install to OS Apps**.
 
 ### Linux
-Download the package for your distribution from [**Releases**](https://github.com/yafermys/PulseGlass/releases):
+Download the package for your distribution from [**Releases**](https://github.com/yafermys/babbs/releases):
 - **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./babbs_2.2.3_amd64.deb`
 - **Fedora / RHEL / openSUSE:** `sudo dnf install ./babbs-2.2.3-1.x86_64.rpm`
 - **Universal AppImage:** `chmod +x babbs-2.2.3-x86_64.AppImage && ./babbs-2.2.3-x86_64.AppImage`

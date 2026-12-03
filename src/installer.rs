@@ -392,7 +392,7 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
     let _ = key.set_value("InstallLocation", &dir_str);
     let _ = key.set_value("UninstallString", &format!("\"{}\" --uninstall", exe_str));
     let _ = key.set_value("QuietUninstallString", &format!("\"{}\" --uninstall", exe_str));
-    let _ = key.set_value("URLInfoAbout", &"https://github.com/yafermys/PulseGlass");
+    let _ = key.set_value("URLInfoAbout", &"https://github.com/yafermys/babbs");
     let _ = key.set_value("EstimatedSize", &size_kb);
     let _ = key.set_value("NoModify", &1u32);
     let _ = key.set_value("NoRepair", &1u32);
