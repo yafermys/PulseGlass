@@ -230,6 +230,10 @@ pub fn is_autostart_enabled() -> bool {
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    set_autostart_for_exe(&exe, enabled)
+}
+
+pub fn set_autostart_for_exe(exe: &Path, enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         use winreg::enums::{HKEY_CURRENT_USER, KEY_WRITE};
@@ -274,6 +278,149 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     {
         let _ = (enabled, exe);
         Ok(())
+    }
+}
+
+/// Checks whether a running executable path belongs to a legacy system-installed `PulseGlass` folder
+/// (never touches portable copies in Downloads/Desktop).
+pub fn is_legacy_pulseglass_install_path(exe: &Path) -> bool {
+    let Some(parent) = exe.parent() else {
+        return false;
+    };
+    let parent_name = parent
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let exe_name = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if cfg!(windows) {
+        if !parent_name.eq_ignore_ascii_case("PulseGlass") {
+            return false;
+        }
+        let full_l = parent.to_string_lossy().to_ascii_lowercase();
+        full_l.contains(r"\program files\pulseglass")
+            || full_l.contains(r"\program files (x86)\pulseglass")
+            || full_l.contains(r"\programs\pulseglass")
+    } else {
+        exe_name.eq_ignore_ascii_case("pulseglass")
+            && parent.to_string_lossy().ends_with("/.local/bin")
+    }
+}
+
+/// Automatically migrates a legacy `PulseGlass` system installation (folder, exe name, Windows Apps
+/// registry entry, Start Menu & Desktop shortcuts, and Autostart) to `babbs` when launched after an
+/// in-app update. Also keeps `DisplayVersion` in Windows Apps synced on normal `babbs` updates.
+///
+/// Returns `true` if a relaunch into the new `babbs` executable was scheduled (caller should exit).
+pub fn migrate_legacy_install_or_sync() -> bool {
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE};
+        use winreg::RegKey;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        // Case 1: Currently running inside legacy `...\PulseGlass\PulseGlass.exe` after an in-app update
+        if is_legacy_pulseglass_install_path(&current_exe) {
+            let had_desktop_lnk = dirs::desktop_dir()
+                .map(|d| d.join("PulseGlass.lnk").exists())
+                .unwrap_or(false);
+            let had_autostart = is_autostart_enabled();
+
+            if install_windows(&current_exe, had_desktop_lnk, false).is_ok() {
+                let admin = is_process_elevated();
+                let target_exe = if admin {
+                    PathBuf::from(r"C:\Program Files\babbs\babbs.exe")
+                } else {
+                    dirs::data_local_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("Programs")
+                        .join("babbs")
+                        .join("babbs.exe")
+                };
+                if target_exe.exists()
+                    && target_exe.canonicalize().ok() != current_exe.canonicalize().ok()
+                {
+                    if had_autostart {
+                        let _ = set_autostart_for_exe(&target_exe, true);
+                    }
+                    if let Some(old_dir) = current_exe.parent() {
+                        let cmd_path = std::env::temp_dir().join("babbs_migrate_cleanup.cmd");
+                        let script = format!(
+                            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nstart \"\" \"{}\"\r\ntimeout /t 1 /nobreak >nul\r\nrmdir /s /q \"{}\"\r\ndel \"%~f0\"\r\n",
+                            target_exe.display(),
+                            old_dir.display()
+                        );
+                        if fs::write(&cmd_path, script).is_ok()
+                            && Command::new("cmd.exe")
+                                .args(["/C", &cmd_path.display().to_string()])
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .spawn()
+                                .is_ok()
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        // Case 2: Already running as `babbs.exe` — keep Windows Installed Apps `DisplayVersion` synced
+        // after in-app updates, and clean up any leftover legacy `PulseGlass` registry/shortcut entries!
+        for root in [
+            RegKey::predef(HKEY_LOCAL_MACHINE),
+            RegKey::predef(HKEY_CURRENT_USER),
+        ] {
+            if let Ok(key) = root.open_subkey_with_flags(
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\babbs",
+                KEY_WRITE,
+            ) {
+                let cur_ver: String = key.get_value("DisplayVersion").unwrap_or_default();
+                if cur_ver != APP_VERSION {
+                    let _ = key.set_value("DisplayVersion", &APP_VERSION);
+                }
+                let _ = root.delete_subkey_all(
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass",
+                );
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if is_legacy_pulseglass_install_path(&current_exe) {
+            let had_autostart = is_autostart_enabled();
+            if install_linux(&current_exe, false).is_ok() {
+                let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+                let target_bin = home.join(".local/bin/babbs");
+                if target_bin.exists() {
+                    if had_autostart {
+                        let _ = set_autostart_for_exe(&target_bin, true);
+                    }
+                    let _ = fs::remove_file(&current_exe);
+                    let _ = fs::remove_file(home.join(".local/share/applications/pulseglass.desktop"));
+                    let _ = fs::remove_file(home.join(".local/share/icons/hicolor/256x256/apps/pulseglass.png"));
+                    if Command::new(&target_bin).spawn().is_ok() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = current_exe;
+        false
     }
 }
 
@@ -564,4 +711,40 @@ fn uninstall_linux(en: bool) -> Result<String, String> {
     } else {
         "babbs sistemden kaldırıldı.".to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_install_path_detection_is_safe() {
+        #[cfg(windows)]
+        {
+            assert!(is_legacy_pulseglass_install_path(Path::new(
+                r"C:\Program Files\PulseGlass\PulseGlass.exe"
+            )));
+            assert!(is_legacy_pulseglass_install_path(Path::new(
+                r"C:\Users\test\AppData\Local\Programs\PulseGlass\PulseGlass.exe"
+            )));
+            assert!(!is_legacy_pulseglass_install_path(Path::new(
+                r"C:\Users\test\Downloads\PulseGlass.exe"
+            )));
+            assert!(!is_legacy_pulseglass_install_path(Path::new(
+                r"C:\Program Files\babbs\babbs.exe"
+            )));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(is_legacy_pulseglass_install_path(Path::new(
+                "/home/user/.local/bin/pulseglass"
+            )));
+            assert!(!is_legacy_pulseglass_install_path(Path::new(
+                "/home/user/Downloads/pulseglass"
+            )));
+            assert!(!is_legacy_pulseglass_install_path(Path::new(
+                "/home/user/.local/bin/babbs"
+            )));
+        }
+    }
 }

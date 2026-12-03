@@ -1,4 +1,4 @@
-# babbs Hardware Monitor (`v2.2.3` — Rust Edition)
+# babbs Hardware Monitor (`v2.2.4` — Rust Edition)
 
 > Formerly **PulseGlass** — now **`babbs`**!
 
@@ -31,8 +31,10 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full s
 
 ---
 
-## ✨ What's New in `v2.2.3`
+## ✨ What's New in `v2.2.4`
 
+- **Automatic `PulseGlass` → `babbs` System Migration on In-App Update:**
+  - Updating from any legacy `PulseGlass` installation now automatically migrates the installation folder (`C:\Program Files\PulseGlass` → `C:\Program Files\babbs`), executable filename (`PulseGlass.exe` → `babbs.exe`), Windows Installed Apps registration (`DisplayName` & synced `DisplayVersion`), Start Menu & Desktop shortcuts (`babbs.lnk`), and Autostart entry cleanly on first launch — zero manual reinstall needed!
 - **Full RAM Hardware Telemetry (DDR Generation, Rated & Active MHz, Bandwidth & Per-Stick Brand/Model):**
   - Pure native SMBIOS Type 17 parsing (`GetSystemFirmwareTable` on Windows / DMI on Linux, `< 0.5 ms`, zero Admin, zero PowerShell!) displaying exact **DDR generation** (`DDR3` / `DDR4` / `DDR5` / `LPDDR4` / `LPDDR5`), **rated & active MHz**, **populated/total slots**, **theoretical hardware peak bandwidth (`GB/s`)**, **live memory usage & live page I/O (`MB/s`)**, and **every physical RAM stick's Brand & Part Number** (with JEDEC manufacturer decoding).
 - **SSD Hardware Max Read/Write Speed vs Live Read/Write Usage:**
@@ -56,10 +58,10 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full s
 
 ### Linux
 Download the package for your distribution from [**Releases**](https://github.com/yafermys/babbs/releases):
-- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./babbs_2.2.3_amd64.deb`
-- **Fedora / RHEL / openSUSE:** `sudo dnf install ./babbs-2.2.3-1.x86_64.rpm`
-- **Universal AppImage:** `chmod +x babbs-2.2.3-x86_64.AppImage && ./babbs-2.2.3-x86_64.AppImage`
-- **Arch / Universal Tarball:** Extract `babbs-2.2.3-linux-x86_64.tar.gz` and run `./babbs` (or `./install.sh` to add to your desktop menu)
+- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./babbs_2.2.4_amd64.deb`
+- **Fedora / RHEL / openSUSE:** `sudo dnf install ./babbs-2.2.4-1.x86_64.rpm`
+- **Universal AppImage:** `chmod +x babbs-2.2.4-x86_64.AppImage && ./babbs-2.2.4-x86_64.AppImage`
+- **Arch / Universal Tarball:** Extract `babbs-2.2.4-linux-x86_64.tar.gz` and run `./babbs` (or `./install.sh` to add to your desktop menu)
 - **Standalone Portable Binary:** `chmod +x babbs-linux-x86_64 && ./babbs-linux-x86_64`
 
 ### Build from Source (Windows & Linux)

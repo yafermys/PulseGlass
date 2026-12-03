@@ -97,6 +97,13 @@ fn main() -> eframe::Result<()> {
     installer::delete_stale_libraries();
 
     let is_screenshot_run = args.iter().any(|a| a == "--screenshot-test");
+    if !is_screenshot_run && !settings::is_portable_mode() {
+        // Automatically migrate legacy `PulseGlass` install dir, exe name, shortcuts & Windows Apps entry
+        // to `babbs` (and keep installed DisplayVersion synced after every in-app update!).
+        if installer::migrate_legacy_install_or_sync() {
+            return Ok(());
+        }
+    }
     #[cfg(windows)]
     let _mutex_guard = if is_screenshot_run {
         0isize
