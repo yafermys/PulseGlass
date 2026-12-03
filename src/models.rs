@@ -92,28 +92,72 @@ impl GpuInfo {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct RamModuleInfo {
+    pub manufacturer: String,
+    pub part_number: String,
+    pub capacity_gb: f32,
+    pub memory_type: String,
+    pub rated_speed_mhz: u32,
+    pub configured_speed_mhz: u32,
+    pub form_factor: String,
+    pub slot: String,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct RamInfo {
     pub installed_gb: f32,
     pub total_gb: f32,
     pub used_gb: f32,
     pub free_gb: f32,
     pub usage_percent: f32,
+    /// Rated hardware speed (MHz / MT/s), e.g. 4800
     pub speed_mhz: u32,
+    /// Currently configured/active clock speed (MHz / MT/s), e.g. 4800
+    pub configured_speed_mhz: u32,
+    /// DDR generation, e.g. "DDR5", "DDR4", "LPDDR5"
     pub memory_type: String,
+    /// Populated channels/sticks count and total motherboard slots
+    pub populated_slots: usize,
+    pub total_slots: usize,
+    /// Theoretical hardware peak memory bandwidth (GB/s)
+    pub hardware_bandwidth_gbs: f32,
+    /// Live OS memory page throughput activity (MB/s)
+    pub live_io_mbps: f32,
+    pub modules: Vec<RamModuleInfo>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SystemBoardInfo {
+    pub system_vendor: String,
+    pub system_model: String,
+    pub board_vendor: String,
+    pub board_model: String,
+    pub bios_vendor: String,
+    pub bios_version: String,
+    pub cpu_socket: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PhysicalDiskInfo {
     pub index: u32,
+    pub vendor: String,
     pub model: String,
     pub total_gb: f32,
-    /// e.g. "SSD", "HDD", "NVMe SSD"
+    /// e.g. "SSD", "HDD", "NVMe M.2 SSD"
     pub media_type: String,
-    /// e.g. "NVMe M.2", "NVMe M.2 (Intel VMD RAID)", "SATA", "USB", "SAS"
+    /// e.g. "NVMe M.2", "NVMe M.2 (Intel VMD RAID)", "SATA SSD", "USB"
     pub interface_label: String,
+    /// e.g. "PCIe 4.0 x4", "PCIe 3.0 x4", "SATA III 6 Gb/s"
+    pub link_spec: String,
     pub bus_type_raw: String,
     pub firmware: String,
     pub temperature_c: Option<f32>,
+    /// Rated hardware/interface max sequential read & write speeds (MB/s)
+    pub hardware_read_mbps: u32,
+    pub hardware_write_mbps: u32,
+    /// Live current read & write throughput (MB/s)
+    pub live_read_mbps: f32,
+    pub live_write_mbps: f32,
 }
 
 impl PhysicalDiskInfo {
@@ -190,6 +234,8 @@ impl PowerInfo {
 #[derive(Debug, Clone, Default)]
 pub struct NetworkInfo {
     pub adapter_name: String,
+    pub hardware_model: String,
+    pub link_speed_mbps: u64,
     pub download_mbps: f32,
     pub upload_mbps: f32,
 }
@@ -218,6 +264,7 @@ impl ProcessItem {
 
 #[derive(Debug, Clone, Default)]
 pub struct HardwareSnapshot {
+    pub system: SystemBoardInfo,
     pub cpu: CpuInfo,
     pub gpu: GpuInfo,
     pub igpu: GpuInfo,

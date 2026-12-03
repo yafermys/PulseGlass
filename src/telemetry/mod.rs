@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod smbios;
 #[cfg(windows)]
 pub mod windows;
 
@@ -92,6 +93,12 @@ fn run_worker(
         .unwrap_or_default();
     #[cfg(windows)]
     let phys_ram_gb = windows::get_installed_ram_gb();
+    #[cfg(windows)]
+    let smbios_info = windows::read_smbios_hardware();
+    #[cfg(target_os = "linux")]
+    let smbios_info = linux::read_smbios_hardware();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let smbios_info = smbios::SmbiosHardwareInfo::default();
 
     #[cfg(windows)]
     let is_admin = windows::is_elevated();
@@ -133,10 +140,13 @@ fn run_worker(
 
     #[cfg(target_os = "linux")]
     let mut rapl = linux::LinuxRaplReader::new();
+    #[cfg(target_os = "linux")]
+    let mut linux_io = linux::LinuxIoReader::new();
 
     let mut tick: u64 = 0;
     let mut last_time = Instant::now();
     let mut cached_disks = Vec::new();
+    let mut cached_nic_hw: (String, u64) = (String::new(), 0);
     let mut prev_proc_io: HashMap<u32, u64> = HashMap::new();
     #[cfg(windows)]
     let mut proc_exe_cache: HashMap<u32, String> = HashMap::new();
@@ -157,6 +167,7 @@ fn run_worker(
         }
 
         let mut snap = HardwareSnapshot {
+            system: smbios_info.system.clone(),
             is_admin,
             pawnio_installed: pawnio,
             os_name: os_name.clone(),
@@ -192,18 +203,23 @@ fn run_worker(
         };
 
         #[cfg(windows)]
-        {
+        let pdh_sys_sample = {
             if let Some(ref r) = pdh_thermal {
-                let (t, perf_pct) = r.poll();
-                snap.cpu.temperature_c = pawnio_temp.or(t);
-                if let Some(pct) = perf_pct {
+                let s = r.poll();
+                snap.cpu.temperature_c = pawnio_temp.or(s.temp_c);
+                if let Some(pct) = s.perf_pct {
                     if snap.cpu.base_clock_ghz > 0.1 {
                         snap.cpu.current_clock_ghz = snap.cpu.base_clock_ghz * (pct / 100.0);
                     }
                 }
+                s
             } else {
                 snap.cpu.temperature_c = pawnio_temp;
+                windows::PdhSystemSample::default()
             }
+        };
+        #[cfg(windows)]
+        {
             snap.pawnio_installed = pawnio;
         }
         #[cfg(target_os = "linux")]
@@ -211,13 +227,14 @@ fn run_worker(
             snap.cpu.temperature_c = linux::read_cpu_temp();
         }
 
-        // 2. RAM (always formatted cleanly as GB with exact hardware installed size)
+        // 2. RAM (exact hardware installed size + SMBIOS DDR gen, rated/active MHz, modules & bandwidth!)
         let total_mem = sys.total_memory() as f64;
         let used_mem = sys.used_memory() as f64;
         snap.ram.total_gb = (total_mem / (1024.0 * 1024.0 * 1024.0)) as f32;
         #[cfg(windows)]
         {
             snap.ram.installed_gb = phys_ram_gb.unwrap_or_else(|| snap.ram.total_gb.ceil());
+            snap.ram.live_io_mbps = pdh_sys_sample.ram_io_mbps;
         }
         #[cfg(not(windows))]
         {
@@ -230,6 +247,13 @@ fn run_worker(
         } else {
             0.0
         };
+        snap.ram.memory_type = smbios_info.ram_memory_type.clone();
+        snap.ram.speed_mhz = smbios_info.ram_rated_mhz;
+        snap.ram.configured_speed_mhz = smbios_info.ram_configured_mhz;
+        snap.ram.populated_slots = smbios_info.ram_modules.len();
+        snap.ram.total_slots = smbios_info.ram_total_slots.max(smbios_info.ram_modules.len());
+        snap.ram.hardware_bandwidth_gbs = smbios_info.ram_bandwidth_gbs;
+        snap.ram.modules = smbios_info.ram_modules.clone();
 
         // 3. GPU + iGPU (Universal DXGI + PDH GPU Engine/Memory + Auto-retrying NVIDIA NVML)
         #[cfg(windows)]
@@ -407,6 +431,34 @@ fn run_worker(
         if cached_disks.len() == 1 && cached_disks[0].total_gb < 1.0 && snap.storage.total_gb > 1.0 {
             cached_disks[0].total_gb = snap.storage.total_gb;
         }
+        #[cfg(windows)]
+        {
+            snap.storage.read_mbps = pdh_sys_sample.disk_total_read_mbps;
+            snap.storage.write_mbps = pdh_sys_sample.disk_total_write_mbps;
+            let single_disk = cached_disks.len() == 1;
+            for d in cached_disks.iter_mut() {
+                if let Some(&(r, w)) = pdh_sys_sample.per_disk_rw.get(&d.index) {
+                    d.live_read_mbps = r;
+                    d.live_write_mbps = w;
+                } else if single_disk {
+                    d.live_read_mbps = pdh_sys_sample.disk_total_read_mbps;
+                    d.live_write_mbps = pdh_sys_sample.disk_total_write_mbps;
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (tr, tw, per_dev, ram_io) = linux_io.poll();
+            snap.storage.read_mbps = tr;
+            snap.storage.write_mbps = tw;
+            snap.ram.live_io_mbps = ram_io;
+            for d in cached_disks.iter_mut() {
+                if let Some(&(r, w)) = per_dev.get(&d.firmware) {
+                    d.live_read_mbps = r;
+                    d.live_write_mbps = w;
+                }
+            }
+        }
         snap.storage.disks = cached_disks.clone();
         snap.storage.temperature_c = cached_disks.iter().find_map(|d| d.temperature_c);
         snap.storage.primary_interface = cached_disks
@@ -471,6 +523,22 @@ fn run_worker(
         } else {
             best_nic
         };
+        if tick == 1 || tick % 30 == 0 || cached_nic_hw.0.is_empty() {
+            #[cfg(windows)]
+            {
+                cached_nic_hw = windows::query_active_network_hardware(&snap.network.adapter_name);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                cached_nic_hw = linux::query_active_network_hardware(&snap.network.adapter_name);
+            }
+        }
+        snap.network.hardware_model = if !cached_nic_hw.0.is_empty() {
+            cached_nic_hw.0.clone()
+        } else {
+            snap.network.adapter_name.clone()
+        };
+        snap.network.link_speed_mbps = cached_nic_hw.1;
         snap.network.download_mbps = (rx_bytes as f32) / (elapsed * 1024.0 * 1024.0);
         snap.network.upload_mbps = (tx_bytes as f32) / (elapsed * 1024.0 * 1024.0);
 
@@ -540,8 +608,8 @@ fn run_worker(
             prev_proc_io.retain(|pid, _| alive_pids.contains(pid));
             #[cfg(windows)]
             proc_exe_cache.retain(|pid, _| alive_pids.contains(pid));
-            snap.storage.read_mbps = total_read;
-            snap.storage.write_mbps = total_write;
+            snap.storage.read_mbps = snap.storage.read_mbps.max(total_read);
+            snap.storage.write_mbps = snap.storage.write_mbps.max(total_write);
 
             if group_processes.load(Ordering::Relaxed) {
                 let mut grouped: HashMap<String, ProcessItem> = HashMap::new();
@@ -675,7 +743,24 @@ mod tests {
             );
             let pdh = windows::PdhThermalReader::try_new();
             std::thread::sleep(Duration::from_millis(250));
-            let (cpu_t, perf_pct) = pdh.as_ref().map(|r| r.poll()).unwrap_or((None, None));
+            let sample = pdh.as_ref().map(|r| r.poll()).unwrap_or_default();
+            let (cpu_t, perf_pct) = (sample.temp_c, sample.perf_pct);
+            let sm = windows::read_smbios_hardware();
+            println!(
+                "SMBIOS_LIVE: sys='{} {}' board='{} {}' ram='{} {}MHz ({}MHz) {:.1}GB/s mods={}' disk_io='{:.2}/{:.2} MB/s' ram_io='{:.2} MB/s'",
+                sm.system.system_vendor,
+                sm.system.system_model,
+                sm.system.board_vendor,
+                sm.system.board_model,
+                sm.ram_memory_type,
+                sm.ram_rated_mhz,
+                sm.ram_configured_mhz,
+                sm.ram_bandwidth_gbs,
+                sm.ram_modules.len(),
+                sample.disk_total_read_mbps,
+                sample.disk_total_write_mbps,
+                sample.ram_io_mbps
+            );
             let turbo_ghz = perf_pct.map(|p| (freq_mhz as f32 / 1000.0) * (p / 100.0));
             eprintln!(
                 "WIN_CHECK: PhysRAM={:?} | CPU_T={:?} | TurboGHz={:?} | NVML={} temp={:?} util={:.0}% vram={:.2}/{:.2}GB W={:?}/{:?} | RegDGPU={:?} | RegIGPU={:?} | Power: cpuW={:?} gpuW={:?} batW={:?} devW={:?} src='{}'",

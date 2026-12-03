@@ -1,10 +1,149 @@
 #![cfg(target_os = "linux")]
 
 use crate::models::{GpuInfo, PhysicalDiskInfo, PowerInfo};
+use crate::telemetry::smbios::{
+    infer_disk_hardware_spec, infer_disk_vendor_from_model, parse_smbios_table, SmbiosHardwareInfo,
+};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
+
+pub fn read_smbios_hardware() -> SmbiosHardwareInfo {
+    let mut info = if let Ok(raw) = fs::read("/sys/firmware/dmi/tables/DMI") {
+        parse_smbios_table(&raw)
+    } else {
+        SmbiosHardwareInfo::default()
+    };
+    let read_dmi = |name: &str| -> String {
+        fs::read_to_string(format!("/sys/devices/virtual/dmi/id/{}", name))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    if info.system.system_vendor.is_empty() {
+        info.system.system_vendor = read_dmi("sys_vendor");
+    }
+    if info.system.system_model.is_empty() {
+        info.system.system_model = read_dmi("product_name");
+    }
+    if info.system.board_vendor.is_empty() {
+        info.system.board_vendor = read_dmi("board_vendor");
+    }
+    if info.system.board_model.is_empty() {
+        info.system.board_model = read_dmi("board_name");
+    }
+    if info.system.bios_vendor.is_empty() {
+        info.system.bios_vendor = read_dmi("bios_vendor");
+    }
+    if info.system.bios_version.is_empty() {
+        info.system.bios_version = read_dmi("bios_version");
+    }
+    info
+}
+
+pub fn query_active_network_hardware(iface: &str) -> (String, u64) {
+    if iface.is_empty() {
+        return (String::new(), 0);
+    }
+    let speed = fs::read_to_string(format!("/sys/class/net/{}/speed", iface))
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .filter(|&v| v > 0)
+        .map(|v| v as u64)
+        .unwrap_or(0);
+    let driver = fs::read_link(format!("/sys/class/net/{}/device/driver", iface))
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    let model = if !driver.is_empty() {
+        format!("{} ({})", iface, driver)
+    } else {
+        iface.to_string()
+    };
+    (model, speed)
+}
+
+pub struct LinuxIoReader {
+    last_disk: HashMap<String, (u64, u64)>,
+    last_vm_pages: Option<u64>,
+    last_time: Instant,
+}
+
+impl LinuxIoReader {
+    pub fn new() -> Self {
+        Self {
+            last_disk: read_proc_diskstats(),
+            last_vm_pages: read_vm_pages(),
+            last_time: Instant::now(),
+        }
+    }
+
+    pub fn poll(&mut self) -> (f32, f32, HashMap<String, (f32, f32)>, f32) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_time).as_secs_f32().max(0.2);
+        self.last_time = now;
+
+        let cur_disk = read_proc_diskstats();
+        let mut tot_r = 0.0f32;
+        let mut tot_w = 0.0f32;
+        let mut per_dev = HashMap::new();
+        for (dev, &(r_sec, w_sec)) in &cur_disk {
+            if let Some(&(pr, pw)) = self.last_disk.get(dev) {
+                let r_mb = (r_sec.saturating_sub(pr) as f32 * 512.0) / (dt * 1024.0 * 1024.0);
+                let w_mb = (w_sec.saturating_sub(pw) as f32 * 512.0) / (dt * 1024.0 * 1024.0);
+                tot_r += r_mb;
+                tot_w += w_mb;
+                per_dev.insert(dev.clone(), (r_mb, w_mb));
+            }
+        }
+        self.last_disk = cur_disk;
+
+        let cur_vm = read_vm_pages();
+        let ram_io = match (cur_vm, self.last_vm_pages) {
+            (Some(c), Some(p)) => (c.saturating_sub(p) as f32 * 1024.0) / (dt * 1024.0 * 1024.0),
+            _ => 0.0,
+        };
+        self.last_vm_pages = cur_vm;
+
+        (tot_r, tot_w, per_dev, ram_io)
+    }
+}
+
+fn read_proc_diskstats() -> HashMap<String, (u64, u64)> {
+    let mut map = HashMap::new();
+    let Ok(txt) = fs::read_to_string("/proc/diskstats") else {
+        return map;
+    };
+    for line in txt.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 10 {
+            let name = cols[2];
+            let is_whole_disk = (name.starts_with("nvme") && !name.contains('p'))
+                || (name.starts_with("sd") && name.chars().last().is_some_and(|c| c.is_ascii_alphabetic()));
+            if is_whole_disk {
+                let r_sec: u64 = cols[5].parse().unwrap_or(0);
+                let w_sec: u64 = cols[9].parse().unwrap_or(0);
+                map.insert(name.to_string(), (r_sec, w_sec));
+            }
+        }
+    }
+    map
+}
+
+fn read_vm_pages() -> Option<u64> {
+    let txt = fs::read_to_string("/proc/vmstat").ok()?;
+    let mut kb = 0u64;
+    for line in txt.lines() {
+        if let Some(rest) = line.strip_prefix("pgpgin ") {
+            kb = kb.saturating_add(rest.trim().parse::<u64>().unwrap_or(0));
+        } else if let Some(rest) = line.strip_prefix("pgpgout ") {
+            kb = kb.saturating_add(rest.trim().parse::<u64>().unwrap_or(0));
+        }
+    }
+    Some(kb)
+}
 
 pub struct LinuxRaplReader {
     last_uj: Option<u64>,
@@ -168,16 +307,54 @@ pub fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
         };
 
         let temp = find_block_hwmon_temp(&base.join("device/hwmon"));
+        let raw_vendor = fs::read_to_string(base.join("device/vendor"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let vendor = if !raw_vendor.is_empty() && !raw_vendor.starts_with("0x") {
+            raw_vendor
+        } else {
+            infer_disk_vendor_from_model(&model)
+        };
+        let pcie_gen = fs::read_to_string(base.join("device/device/current_link_speed"))
+            .ok()
+            .and_then(|s| {
+                if s.contains("32.0") {
+                    Some(5)
+                } else if s.contains("16.0") {
+                    Some(4)
+                } else if s.contains("8.0") {
+                    Some(3)
+                } else if s.contains("5.0") {
+                    Some(2)
+                } else if s.contains("2.5") {
+                    Some(1)
+                } else {
+                    None
+                }
+            });
+        let pcie_lanes = fs::read_to_string(base.join("device/device/current_link_width"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u8>().ok());
+        let is_ssd = rotational == 0 || dev.starts_with("nvme");
+        let (hw_r, hw_w, link_spec) =
+            infer_disk_hardware_spec(&model, &bus_raw, &interface_label, is_ssd, pcie_gen, pcie_lanes);
 
         disks.push(PhysicalDiskInfo {
             index: idx,
+            vendor,
             model,
             total_gb,
             media_type,
             interface_label,
+            link_spec,
             bus_type_raw: bus_raw,
-            firmware: String::new(),
+            firmware: dev,
             temperature_c: temp,
+            hardware_read_mbps: hw_r,
+            hardware_write_mbps: hw_w,
+            live_read_mbps: 0.0,
+            live_write_mbps: 0.0,
         });
         idx += 1;
     }

@@ -1292,7 +1292,7 @@ impl PulseGlassApp {
         let max_t = match self.settings.temp_unit.as_str() {
             "K" | "k" => format!("399{}", tu),
             "F" | "f" => format!("212{}", tu),
-            _ => format!("100{}", tu),
+            _ => format!("99{}", tu),
         };
         if self.settings.sum_cpu_pct || self.settings.sum_cpu_temp {
             let mut s = String::from("CPU");
@@ -1300,7 +1300,7 @@ impl PulseGlassApp {
                 s.push_str(" 100%");
             }
             if self.settings.sum_cpu_temp {
-                s.push_str(&format!(" ({})", max_t));
+                s.push_str(&format!(" {}", max_t));
             }
             parts.push(s);
         }
@@ -1310,7 +1310,7 @@ impl PulseGlassApp {
                 s.push_str(" 100%");
             }
             if self.settings.sum_gpu_temp {
-                s.push_str(&format!(" ({})", max_t));
+                s.push_str(&format!(" {}", max_t));
             }
             parts.push(s);
         }
@@ -1324,23 +1324,22 @@ impl PulseGlassApp {
             parts.push(format!("SSD {}", max_t));
         }
         if self.settings.sum_gpu_watts {
-            parts.push("GPU 999.9 W".to_string());
+            parts.push("GPU 350W".to_string());
         }
         if self.settings.sum_device_watts {
-            parts.push(format!("{} ~999.9 W", tr.t("Cihaz", "Sys")));
+            parts.push(format!("{} ~350W", tr.t("Cihaz", "Sys")));
         }
         if self.settings.sum_fps {
-            parts.push("FPS: 999".to_string());
+            parts.push("FPS 999".to_string());
         }
         if parts.is_empty() {
-            tr.t("Özet boş (Ayarlar'dan seçin)", "Summary empty (select in Settings)")
-                .to_string()
+            tr.t("Özet boş", "Empty").to_string()
         } else {
-            parts.join("  •  ")
+            parts.join(" · ")
         }
     }
 
-    /// Restores exact original PulseGlass summary format with customizable units and iGPU-only fallback.
+    /// Ultra-compact summary format with customizable units and iGPU-only fallback (minimal footprint, zero jitter).
     fn build_summary_line(&self, snap: &HardwareSnapshot, tr: &I18n) -> String {
         let mut parts = Vec::new();
         let tu = &self.settings.temp_unit;
@@ -1350,7 +1349,7 @@ impl PulseGlassApp {
                 s.push_str(&format!(" {:.0}%", snap.cpu.usage_percent));
             }
             if self.settings.sum_cpu_temp {
-                s.push_str(&format!(" ({})", format_temp(snap.cpu.temperature_c, tu)));
+                s.push_str(&format!(" {}", format_temp(snap.cpu.temperature_c, tu)));
             }
             parts.push(s);
         }
@@ -1367,7 +1366,7 @@ impl PulseGlassApp {
                 s.push_str(&format!(" {:.0}%", primary_gpu.usage_percent));
             }
             if self.settings.sum_gpu_temp {
-                s.push_str(&format!(" ({})", format_temp(primary_gpu.temperature_c, tu)));
+                s.push_str(&format!(" {}", format_temp(primary_gpu.temperature_c, tu)));
             }
             parts.push(s);
         }
@@ -1381,22 +1380,30 @@ impl PulseGlassApp {
             parts.push(format!("SSD {}", format_temp(snap.storage.temperature_c, tu)));
         }
         if self.settings.sum_gpu_watts {
-            parts.push(format!("GPU {}", snap.power.gpu_text()));
+            let w_txt = match snap.power.gpu_watts {
+                Some(w) => format!("{:.0}W", w),
+                None => "--W".to_string(),
+            };
+            parts.push(format!("GPU {}", w_txt));
         }
         if self.settings.sum_device_watts {
-            parts.push(format!("{} {}", tr.t("Cihaz", "Sys"), snap.power.device_text()));
+            let d_txt = match snap.power.device_total_watts {
+                Some(w) if snap.power.is_estimated => format!("~{:.0}W", w),
+                Some(w) => format!("{:.0}W", w),
+                None => "--W".to_string(),
+            };
+            parts.push(format!("{} {}", tr.t("Cihaz", "Sys"), d_txt));
         }
         if self.settings.sum_fps {
             match snap.fps {
-                Some(f) => parts.push(format!("FPS: {}", f)),
-                None => parts.push("FPS: --".to_string()),
+                Some(f) => parts.push(format!("FPS {}", f)),
+                None => parts.push("FPS --".to_string()),
             }
         }
         if parts.is_empty() {
-            tr.t("Özet boş (Ayarlar'dan seçin)", "Summary empty (select in Settings)")
-                .to_string()
+            tr.t("Özet boş", "Empty").to_string()
         } else {
-            parts.join("  •  ")
+            parts.join(" · ")
         }
     }
 }
@@ -1843,14 +1850,17 @@ impl eframe::App for PulseGlassApp {
                 egui::Frame::none()
                     .fill(fill)
                     .stroke(Stroke::new(1.0_f32, pill_border))
-                    .rounding(Rounding::same(10.0))
-                    .outer_margin(egui::Margin::same(2.0))
-                    .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                    .rounding(Rounding::same(7.0))
+                    .outer_margin(egui::Margin::same(1.0))
+                    .inner_margin(egui::Margin::symmetric(4.0, 1.0))
             } else {
-                egui::Frame::none().fill(Color32::TRANSPARENT)
+                egui::Frame::none()
+                    .fill(Color32::TRANSPARENT)
+                    .outer_margin(egui::Margin::ZERO)
+                    .inner_margin(egui::Margin::ZERO)
             };
             let pad_extra = if self.settings.summary_bg_enabled {
-                Vec2::new(16.0, 8.0)
+                Vec2::new(10.0, 4.0)
             } else {
                 Vec2::ZERO
             };
@@ -1868,7 +1878,7 @@ impl eframe::App for PulseGlassApp {
                         self.clamp_pending_frames = 4;
                     }
                     let line = self.build_summary_line(&snap, &tr);
-                    let inner_box = (self.last_osd_size - pad_extra).max(Vec2::new(120.0, 22.0));
+                    let inner_box = (self.last_osd_size - pad_extra).max(Vec2::new(52.0, 18.0));
                     let (_rect, resp) = draw_shadowed_osd_text(
                         ui,
                         &line,
@@ -2989,7 +2999,14 @@ impl PulseGlassApp {
                         75.0_f32.min(self.settings.ram_use_thresh),
                     );
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr.t("Bellek (RAM)", "Memory (RAM)")).strong().size(11.0).color(Color32::from_rgb(255, 241, 235)));
+                    let ram_title = if !snap.ram.memory_type.is_empty() && snap.ram.configured_speed_mhz > 0 {
+                        format!("{} ({} {} MHz)", tr.t("Bellek", "RAM"), snap.ram.memory_type, snap.ram.configured_speed_mhz)
+                    } else if !snap.ram.memory_type.is_empty() {
+                        format!("{} ({})", tr.t("Bellek", "RAM"), snap.ram.memory_type)
+                    } else {
+                        tr.t("Bellek (RAM)", "Memory (RAM)").to_string()
+                    };
+                    ui.label(RichText::new(ram_title).strong().size(11.0).color(Color32::from_rgb(255, 241, 235)));
                     let ram_pair = if mu == "MB" {
                         format!("{:.0} / {:.0} MB", snap.ram.used_gb * 1024.0, snap.ram.installed_gb * 1024.0)
                     } else {
@@ -3002,21 +3019,39 @@ impl PulseGlassApp {
 
         ui.add_space(8.0);
 
-        // Storage + Network + FPS Strip (2 clean rows so FPS is never clipped by long SSD names)
+        // Storage + Network + FPS Strip (2 clean rows with live SSD Read/Write + Hardware Max)
         glass_card(ui, secondary, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let ssd_iface = if snap.storage.primary_interface.is_empty() {
                     "SSD".to_string()
                 } else {
                     format!("SSD [{}]", snap.storage.primary_interface)
                 };
+                let max_io_part = snap
+                    .storage
+                    .disks
+                    .first()
+                    .filter(|d| d.hardware_read_mbps > 0)
+                    .map(|d| {
+                        format!(
+                            "  •  {}: ~{}/~{} MB/s",
+                            tr.t("Maks", "Max"),
+                            d.hardware_read_mbps,
+                            d.hardware_write_mbps
+                        )
+                    })
+                    .unwrap_or_default();
                 ui.label(
                     RichText::new(format!(
-                        "{}: %{:.0}  •  {}: {}",
+                        "{}: %{:.0}  •  {}  •  {}: {} / {}: {}{}",
                         ssd_iface,
                         snap.storage.usage_percent,
-                        tr.t("Sıcaklık", "Temp"),
                         format_temp(snap.storage.temperature_c, tu),
+                        tr.t("Oku", "R"),
+                        format_speed(snap.storage.read_mbps, su),
+                        tr.t("Yaz", "W"),
+                        format_speed(snap.storage.write_mbps, su),
+                        max_io_part,
                     ))
                     .size(11.0)
                     .color(secondary),
@@ -3135,7 +3170,65 @@ impl PulseGlassApp {
         secondary: Color32,
     ) {
         let tu = &self.settings.temp_unit;
+        let su = &self.settings.speed_unit;
         let mu = &self.settings.mem_unit;
+
+        // 0. SYSTEM / MOTHERBOARD / BIOS BRAND & MODEL
+        if !snap.system.system_model.is_empty()
+            || !snap.system.board_model.is_empty()
+            || !snap.system.bios_version.is_empty()
+        {
+            glass_card(ui, secondary, |ui| {
+                ui.label(
+                    RichText::new(tr.t("SİSTEM & ANAKART (MARKA / MODEL)", "SYSTEM & MOTHERBOARD (BRAND / MODEL)"))
+                        .strong()
+                        .size(11.0)
+                        .color(secondary),
+                );
+                let sys_full = [snap.system.system_vendor.as_str(), snap.system.system_model.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let board_full = [snap.system.board_vendor.as_str(), snap.system.board_model.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let bios_full = [snap.system.bios_vendor.as_str(), snap.system.bios_version.as_str()]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !sys_full.is_empty() {
+                    ui.label(
+                        RichText::new(sys_full)
+                            .strong()
+                            .size(13.0)
+                            .color(Color32::from_rgb(255, 241, 235)),
+                    );
+                }
+                let mut meta_parts: Vec<String> = Vec::new();
+                if !board_full.is_empty() {
+                    meta_parts.push(format!("{}: {}", tr.t("Anakart", "Motherboard"), board_full));
+                }
+                if !bios_full.is_empty() {
+                    meta_parts.push(format!("BIOS: {}", bios_full));
+                }
+                if !snap.system.cpu_socket.is_empty() {
+                    meta_parts.push(format!("{}: {}", tr.t("Soket", "Socket"), snap.system.cpu_socket));
+                }
+                if !meta_parts.is_empty() {
+                    ui.label(
+                        RichText::new(meta_parts.join("   |   "))
+                            .size(11.0)
+                            .color(Color32::from_rgb(203, 213, 225)),
+                    );
+                }
+            });
+            ui.add_space(6.0);
+        }
+
         glass_card(ui, secondary, |ui| {
             ui.label(RichText::new(tr.t("İŞLEMCİ (CPU)", "PROCESSOR (CPU)")).strong().size(11.0).color(secondary));
             ui.label(RichText::new(&snap.cpu.name).strong().size(13.0).color(Color32::from_rgb(255, 241, 235)));
@@ -3297,23 +3390,123 @@ impl PulseGlassApp {
         ui.add_space(6.0);
 
         glass_card(ui, secondary, |ui| {
-            ui.label(RichText::new(tr.t("BELLEK (RAM)", "MEMORY (RAM)")).strong().size(11.0).color(secondary));
+            let ram_ddr = if snap.ram.memory_type.is_empty() {
+                "RAM".to_string()
+            } else {
+                snap.ram.memory_type.clone()
+            };
+            let ram_hdr = if snap.ram.speed_mhz > 0 {
+                let active_mhz = if snap.ram.configured_speed_mhz > 0 {
+                    snap.ram.configured_speed_mhz
+                } else {
+                    snap.ram.speed_mhz
+                };
+                if snap.ram.total_slots > 0 {
+                    format!(
+                        "{} — {} • {} MHz ({}: {} MHz) • {}/{} Slot",
+                        tr.t("BELLEK (RAM)", "MEMORY (RAM)"),
+                        ram_ddr,
+                        snap.ram.speed_mhz,
+                        tr.t("Aktif", "Active"),
+                        active_mhz,
+                        snap.ram.populated_slots,
+                        snap.ram.total_slots,
+                    )
+                } else {
+                    format!(
+                        "{} — {} • {} MHz ({}: {} MHz)",
+                        tr.t("BELLEK (RAM)", "MEMORY (RAM)"),
+                        ram_ddr,
+                        snap.ram.speed_mhz,
+                        tr.t("Aktif", "Active"),
+                        active_mhz,
+                    )
+                }
+            } else {
+                tr.t("BELLEK (RAM)", "MEMORY (RAM)").to_string()
+            };
+            ui.label(RichText::new(ram_hdr).strong().size(11.0).color(secondary));
+
+            let bw_txt = if snap.ram.hardware_bandwidth_gbs > 0.1 {
+                format!(
+                    "{}: ~{:.1} GB/s   |   ",
+                    tr.t("Donanımsal Bant Genişliği", "Hardware Peak Bandwidth"),
+                    snap.ram.hardware_bandwidth_gbs
+                )
+            } else {
+                String::new()
+            };
             ui.label(
                 RichText::new(format!(
-                    "{:.1} GB {} ({:.1} GB {}) — {}: {:.2} GB  |  {}: {:.2} GB  ({:.0}%)",
+                    "{:.1} GB {} ({:.1} GB {})  |  {}: {:.2} GB  |  {}: {:.2} GB ({:.0}%)\n{}{}: {}",
                     snap.ram.installed_gb,
                     tr.t("Takılı", "Installed"),
                     snap.ram.total_gb,
                     tr.t("Kullanılabilir", "Usable"),
-                    tr.t("Kullanılan", "Used"),
+                    tr.t("Şu An Kullanılan", "Currently Used"),
                     snap.ram.used_gb,
                     tr.t("Boş", "Free"),
                     snap.ram.free_gb,
-                    snap.ram.usage_percent
+                    snap.ram.usage_percent,
+                    bw_txt,
+                    tr.t("Anlık Bellek I/O", "Live Memory I/O"),
+                    format_speed(snap.ram.live_io_mbps, su),
                 ))
                 .size(11.0)
                 .color(Color32::from_rgb(203, 213, 225)),
             );
+
+            if !snap.ram.modules.is_empty() {
+                ui.add_space(4.0);
+                for m in &snap.ram.modules {
+                    let brand_model = [m.manufacturer.as_str(), m.part_number.as_str()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let name_disp = if brand_model.is_empty() {
+                        tr.t("Bellek Modülü", "Memory Module").to_string()
+                    } else {
+                        brand_model
+                    };
+                    let mut details: Vec<String> = Vec::new();
+                    details.push(format!("{:.0} GB", m.capacity_gb));
+                    if !m.memory_type.is_empty() {
+                        details.push(m.memory_type.clone());
+                    }
+                    if m.rated_speed_mhz > 0 {
+                        if m.configured_speed_mhz > 0 && m.configured_speed_mhz != m.rated_speed_mhz {
+                            details.push(format!(
+                                "{} MHz ({}: {} MHz)",
+                                m.rated_speed_mhz,
+                                tr.t("Aktif", "Active"),
+                                m.configured_speed_mhz
+                            ));
+                        } else {
+                            details.push(format!("{} MHz", m.rated_speed_mhz));
+                        }
+                    }
+                    if !m.form_factor.is_empty() {
+                        details.push(m.form_factor.clone());
+                    }
+                    if !m.slot.is_empty() {
+                        details.push(m.slot.clone());
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("• {}", name_disp))
+                                .strong()
+                                .size(11.0)
+                                .color(Color32::from_rgb(255, 241, 235)),
+                        );
+                        ui.label(
+                            RichText::new(format!("— {}", details.join(" • ")))
+                                .size(10.5)
+                                .color(Color32::from_rgb(203, 213, 225)),
+                        );
+                    });
+                }
+            }
         });
 
         ui.add_space(6.0);
@@ -3321,11 +3514,15 @@ impl PulseGlassApp {
         glass_card(ui, secondary, |ui| {
             ui.label(
                 RichText::new(format!(
-                    "{} — {:.0} GB ({}: {:.0} GB)",
+                    "{} — {:.0} GB ({}: {:.0} GB)  |  {}: {} / {}: {}",
                     tr.t("DEPOLAMA BİRİMLERİ (M.2 / NVMe / SATA)", "STORAGE DRIVES (M.2 / NVMe / SATA)"),
                     snap.storage.total_gb,
                     tr.t("Boş", "Free"),
-                    snap.storage.free_gb
+                    snap.storage.free_gb,
+                    tr.t("Okuma", "Read"),
+                    format_speed(snap.storage.read_mbps, su),
+                    tr.t("Yazma", "Write"),
+                    format_speed(snap.storage.write_mbps, su),
                 ))
                 .strong()
                 .size(11.0)
@@ -3336,8 +3533,20 @@ impl PulseGlassApp {
                 ui.label(RichText::new(tr.t("Fiziksel disk bilgisi okunamadı.", "Physical disk details unavailable.")).size(11.0));
             } else {
                 for d in &snap.storage.disks {
+                    let display_model = if !d.vendor.is_empty()
+                        && !d.model.to_lowercase().contains(&d.vendor.to_lowercase())
+                    {
+                        format!("{} {}", d.vendor, d.model)
+                    } else {
+                        d.model.clone()
+                    };
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("• {}", d.model)).strong().size(11.5).color(Color32::from_rgb(255, 241, 235)));
+                        ui.label(
+                            RichText::new(format!("• {}", display_model))
+                                .strong()
+                                .size(11.5)
+                                .color(Color32::from_rgb(255, 241, 235)),
+                        );
                         egui::Frame::none()
                             .fill(Color32::from_rgba_unmultiplied(48, 42, 58, 220))
                             .stroke(Stroke::new(
@@ -3370,9 +3579,83 @@ impl PulseGlassApp {
                             .color(Color32::from_rgb(203, 213, 225)),
                         );
                     });
+                    // Hardware rated Read/Write vs Live current Read/Write speed
+                    let hw_spec_txt = if d.hardware_read_mbps > 0 {
+                        let link_p = if !d.link_spec.is_empty() {
+                            format!(" ({})", d.link_spec)
+                        } else {
+                            String::new()
+                        };
+                        format!(
+                            "   {}: ~{} / ~{} MB/s{}   |   {}: {} / {}",
+                            tr.t("Donanımsal Okuma/Yazma", "Hardware Max Read/Write"),
+                            d.hardware_read_mbps,
+                            d.hardware_write_mbps,
+                            link_p,
+                            tr.t("Şu An Kullanım (Oku/Yaz)", "Live Usage (R/W)"),
+                            format_speed(d.live_read_mbps, su),
+                            format_speed(d.live_write_mbps, su),
+                        )
+                    } else {
+                        format!(
+                            "   {}: {} / {}",
+                            tr.t("Şu An Kullanım (Oku/Yaz)", "Live Usage (R/W)"),
+                            format_speed(d.live_read_mbps, su),
+                            format_speed(d.live_write_mbps, su),
+                        )
+                    };
+                    ui.label(
+                        RichText::new(hw_spec_txt)
+                            .size(10.5)
+                            .color(Color32::from_rgb(175, 190, 210)),
+                    );
+                    ui.add_space(2.0);
                 }
             }
-            ui.add_space(4.0);
+        });
+
+        ui.add_space(6.0);
+
+        // NETWORK ADAPTER BRAND / MODEL + LINK SPEED + LIVE TRAFFIC
+        glass_card(ui, secondary, |ui| {
+            ui.label(
+                RichText::new(tr.t("AĞ ADAPTÖRÜ (MARKA / MODEL)", "NETWORK ADAPTER (BRAND / MODEL)"))
+                    .strong()
+                    .size(11.0)
+                    .color(secondary),
+            );
+            let nic_title = if !snap.network.hardware_model.is_empty() {
+                snap.network.hardware_model.as_str()
+            } else {
+                snap.network.adapter_name.as_str()
+            };
+            ui.label(
+                RichText::new(nic_title)
+                    .strong()
+                    .size(12.0)
+                    .color(Color32::from_rgb(255, 241, 235)),
+            );
+            let link_txt = if snap.network.link_speed_mbps >= 1000 {
+                format!("{:.1} Gbps", snap.network.link_speed_mbps as f32 / 1000.0)
+            } else if snap.network.link_speed_mbps > 0 {
+                format!("{} Mbps", snap.network.link_speed_mbps)
+            } else {
+                "N/A".to_string()
+            };
+            ui.label(
+                RichText::new(format!(
+                    "{}: {}   |   {}: {}   |   ↓{}   ↑{}",
+                    tr.t("Arayüz", "Interface"),
+                    snap.network.adapter_name,
+                    tr.t("Donanımsal Bağlantı Hızı", "Link Speed"),
+                    link_txt,
+                    format_speed(snap.network.download_mbps, su),
+                    format_speed(snap.network.upload_mbps, su),
+                ))
+                .size(11.0)
+                .color(Color32::from_rgb(203, 213, 225)),
+            );
+            ui.add_space(3.0);
             ui.label(
                 RichText::new(format!(
                     "OS: {}  •  {}: {}",
@@ -4118,7 +4401,7 @@ impl PulseGlassApp {
                 .inner_margin(egui::Margin::symmetric(6.0, 2.0))
         };
         let sample_line = format!(
-            "CPU 42% ({})  •  GPU 12% ({})  •  RAM 68%  •  FPS: 144",
+            "CPU 42% {} · GPU 12% {} · RAM 68% · FPS 144",
             format_temp(Some(58.0), &self.settings.temp_unit),
             format_temp(Some(47.0), &self.settings.temp_unit),
         );

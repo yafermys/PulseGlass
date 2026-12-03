@@ -1,6 +1,10 @@
 #![cfg(windows)]
 
 use crate::models::{GpuInfo, PhysicalDiskInfo, PowerInfo};
+use crate::telemetry::smbios::{
+    infer_disk_hardware_spec, infer_disk_vendor_from_model, nvme_vendor_from_pci_id,
+    parse_smbios_table, SmbiosHardwareInfo,
+};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
@@ -201,6 +205,58 @@ fn query_disk_length_gb(h: HANDLE) -> f32 {
     0.0
 }
 
+/// Queries NVMe Identify Controller (4096 bytes) via StorageProtocolSpecificProperty (49/50)
+/// to retrieve the real NVMe PCI Vendor ID, Model Number (bytes 24..64), and Firmware (bytes 64..72),
+/// even when behind Intel VMD RAID!
+fn query_nvme_identify_controller(h: HANDLE) -> Option<(String, String, String)> {
+    // Request header: PropertyId(4) + QueryType(4) + STORAGE_PROTOCOL_SPECIFIC_DATA(40) = 48 bytes
+    // Response buffer: 48 header + 4096 Identify Controller payload
+    for prop_id in [49u32, 50u32] {
+        let mut buf = vec![0u8; 48 + 4096];
+        buf[0..4].copy_from_slice(&prop_id.to_le_bytes()); // StorageAdapterProtocolSpecificProperty / Device
+        buf[4..8].copy_from_slice(&0u32.to_le_bytes()); // PropertyStandardQuery
+        buf[8..12].copy_from_slice(&3u32.to_le_bytes()); // ProtocolTypeNvme = 3
+        buf[12..16].copy_from_slice(&1u32.to_le_bytes()); // NVMeDataTypeIdentify = 1
+        buf[16..20].copy_from_slice(&1u32.to_le_bytes()); // RequestValue = 1 (Identify Controller)
+        buf[20..24].copy_from_slice(&0u32.to_le_bytes()); // SubValue = 0
+        buf[24..28].copy_from_slice(&40u32.to_le_bytes()); // ProtocolDataOffset = sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)
+        buf[28..32].copy_from_slice(&4096u32.to_le_bytes()); // ProtocolDataLength = 4096
+
+        let mut ret = 0u32;
+        let ok = unsafe {
+            DeviceIoControl(
+                h,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                buf.as_ptr() as *const c_void,
+                buf.len() as u32,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len() as u32,
+                &mut ret,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 && ret >= 48 + 72 {
+            // STORAGE_PROTOCOL_DATA_DESCRIPTOR: Version(4), Size(4), ProtocolSpecificData(40) -> payload at 48
+            let payload_off = u32::from_le_bytes(buf[24..28].try_into().unwrap()) as usize + 8;
+            if payload_off + 72 <= buf.len() {
+                let p = &buf[payload_off..payload_off + 72];
+                let vid = u16::from_le_bytes([p[0], p[1]]);
+                let model = String::from_utf8_lossy(&p[24..64])
+                    .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                    .to_string();
+                let fw = String::from_utf8_lossy(&p[64..72])
+                    .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+                    .to_string();
+                if model.len() >= 3 && model.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+                    let vendor = nvme_vendor_from_pci_id(vid).to_string();
+                    return Some((vendor, model, fw));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
     let mut disks = Vec::new();
     for idx in 0..8u32 {
@@ -258,17 +314,18 @@ pub fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
         };
 
         let mut bus_code = 0u8;
+        let mut raw_vendor = String::new();
         if ok != 0 && ret >= 36 {
             let vendor_off = u32::from_le_bytes(out_buf[12..16].try_into().unwrap()) as usize;
             let prod_off = u32::from_le_bytes(out_buf[16..20].try_into().unwrap()) as usize;
             let rev_off = u32::from_le_bytes(out_buf[20..24].try_into().unwrap()) as usize;
             bus_code = out_buf[28];
 
-            let vendor = read_cstring(&out_buf, vendor_off);
+            raw_vendor = read_cstring(&out_buf, vendor_off);
             let prod = read_cstring(&out_buf, prod_off);
             info.firmware = read_cstring(&out_buf, rev_off);
-            info.model = if !vendor.is_empty() && !prod.to_lowercase().contains(&vendor.to_lowercase()) {
-                format!("{} {}", vendor, prod)
+            info.model = if !raw_vendor.is_empty() && !prod.to_lowercase().contains(&raw_vendor.to_lowercase()) {
+                format!("{} {}", raw_vendor, prod)
             } else if !prod.is_empty() {
                 prod
             } else {
@@ -280,6 +337,24 @@ pub fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
 
         let nvme_temp = query_storage_temp_prop10(h).or_else(|| query_nvme_temp_prop50(h));
         info.temperature_c = nvme_temp;
+
+        // Upgrade model/vendor with direct NVMe Identify Controller data when available (pierces Intel VMD RAID!)
+        if let Some((nv_vendor, nv_model, nv_fw)) = query_nvme_identify_controller(h) {
+            if !nv_model.is_empty() {
+                info.model = nv_model;
+            }
+            if !nv_vendor.is_empty() {
+                raw_vendor = nv_vendor;
+            }
+            if !nv_fw.is_empty() {
+                info.firmware = nv_fw;
+            }
+        }
+        info.vendor = if !raw_vendor.is_empty() && !raw_vendor.eq_ignore_ascii_case("NVMe") {
+            raw_vendor
+        } else {
+            infer_disk_vendor_from_model(&info.model)
+        };
 
         let (iface, raw) = bus_type_name(bus_code);
         info.bus_type_raw = raw.to_string();
@@ -310,6 +385,18 @@ pub fn probe_physical_disks() -> Vec<PhysicalDiskInfo> {
         } else {
             "HDD".to_string()
         };
+
+        let (hw_r, hw_w, link_spec) = infer_disk_hardware_spec(
+            &info.model,
+            &info.bus_type_raw,
+            &info.interface_label,
+            is_ssd,
+            None,
+            None,
+        );
+        info.hardware_read_mbps = hw_r;
+        info.hardware_write_mbps = hw_w;
+        info.link_spec = link_spec;
 
         unsafe { CloseHandle(h) };
         disks.push(info);
@@ -2025,11 +2112,24 @@ type FnPdhCloseQuery = unsafe extern "system" fn(*mut c_void) -> i32;
 
 const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
 
+#[derive(Debug, Clone, Default)]
+pub struct PdhSystemSample {
+    pub temp_c: Option<f32>,
+    pub perf_pct: Option<f32>,
+    pub disk_total_read_mbps: f32,
+    pub disk_total_write_mbps: f32,
+    pub per_disk_rw: HashMap<u32, (f32, f32)>,
+    pub ram_io_mbps: f32,
+}
+
 pub struct PdhThermalReader {
     query: *mut c_void,
     temp_counter: *mut c_void,
     temp_is_wildcard: bool,
     perf_counter: *mut c_void,
+    disk_read_counter: *mut c_void,
+    disk_write_counter: *mut c_void,
+    mem_pages_counter: *mut c_void,
     collect: Option<FnPdhCollectQueryData>,
     get_val: Option<FnPdhGetFormattedCounterValue>,
     get_arr: Option<FnPdhGetFormattedCounterArrayW>,
@@ -2037,6 +2137,19 @@ pub struct PdhThermalReader {
 }
 
 unsafe impl Send for PdhThermalReader {}
+
+fn read_wide_z(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 && len < 260 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+    }
+}
 
 impl PdhThermalReader {
     pub fn try_new() -> Option<Self> {
@@ -2101,7 +2214,31 @@ impl PdhThermalReader {
             perf_counter = std::ptr::null_mut();
         }
 
-        if temp_counter.is_null() && perf_counter.is_null() {
+        // 3. Live PhysicalDisk Read & Write Bytes/sec (per physical drive & _Total, zero extra query!)
+        let mut disk_read_counter: *mut c_void = std::ptr::null_mut();
+        let dr_path = to_wide(r"\PhysicalDisk(*)\Disk Read Bytes/sec");
+        if get_arr.is_none() || unsafe { add(query, dr_path.as_ptr(), 0, &mut disk_read_counter) } != 0 {
+            disk_read_counter = std::ptr::null_mut();
+        }
+        let mut disk_write_counter: *mut c_void = std::ptr::null_mut();
+        let dw_path = to_wide(r"\PhysicalDisk(*)\Disk Write Bytes/sec");
+        if get_arr.is_none() || unsafe { add(query, dw_path.as_ptr(), 0, &mut disk_write_counter) } != 0 {
+            disk_write_counter = std::ptr::null_mut();
+        }
+
+        // 4. Live Memory Pages/sec (active OS memory page I/O throughput)
+        let mut mem_pages_counter: *mut c_void = std::ptr::null_mut();
+        let mp_path = to_wide(r"\Memory\Pages/sec");
+        if unsafe { add(query, mp_path.as_ptr(), 0, &mut mem_pages_counter) } != 0 {
+            mem_pages_counter = std::ptr::null_mut();
+        }
+
+        if temp_counter.is_null()
+            && perf_counter.is_null()
+            && disk_read_counter.is_null()
+            && disk_write_counter.is_null()
+            && mem_pages_counter.is_null()
+        {
             if let Some(c) = close {
                 unsafe { c(query) };
             }
@@ -2115,6 +2252,9 @@ impl PdhThermalReader {
             temp_counter,
             temp_is_wildcard,
             perf_counter,
+            disk_read_counter,
+            disk_write_counter,
+            mem_pages_counter,
             collect,
             get_val,
             get_arr,
@@ -2122,15 +2262,15 @@ impl PdhThermalReader {
         })
     }
 
-    pub fn poll(&self) -> (Option<f32>, Option<f32>) {
+    pub fn poll(&self) -> PdhSystemSample {
+        let mut out = PdhSystemSample::default();
         let (Some(collect), Some(get_val)) = (self.collect, self.get_val) else {
-            return (None, None);
+            return out;
         };
         if unsafe { collect(self.query) } != 0 {
-            return (None, None);
+            return out;
         }
 
-        let mut temp_c: Option<f32> = None;
         if !self.temp_counter.is_null() {
             if self.temp_is_wildcard {
                 if let Some(get_arr) = self.get_arr {
@@ -2154,7 +2294,7 @@ impl PdhThermalReader {
                                         let k = it.double_value as f32;
                                         let c = if k > 200.0 { k - 273.15 } else { k };
                                         if c > 18.0 && c < 115.0 {
-                                            temp_c = Some(temp_c.map_or(c.round(), |cur| cur.max(c.round())));
+                                            out.temp_c = Some(out.temp_c.map_or(c.round(), |cur| cur.max(c.round())));
                                         }
                                     }
                                 }
@@ -2174,13 +2314,12 @@ impl PdhThermalReader {
                     let k = val.double_value as f32;
                     let c = if k > 200.0 { k - 273.15 } else { k };
                     if c > 15.0 && c < 115.0 {
-                        temp_c = Some(c.round());
+                        out.temp_c = Some(c.round());
                     }
                 }
             }
         }
 
-        let mut perf_pct = None;
         if !self.perf_counter.is_null() {
             let mut val = PdhFmtCounterValue {
                 c_status: 0,
@@ -2192,13 +2331,212 @@ impl PdhThermalReader {
             {
                 let pct = val.double_value as f32;
                 if pct > 5.0 && pct < 500.0 {
-                    perf_pct = Some(pct);
+                    out.perf_pct = Some(pct);
                 }
             }
         }
 
-        (temp_c, perf_pct)
+        // PhysicalDisk Read & Write Bytes/sec per drive ("0 C:", "1 D:") + "_Total"
+        if let Some(get_arr) = self.get_arr {
+            for (is_write, counter) in [
+                (false, self.disk_read_counter),
+                (true, self.disk_write_counter),
+            ] {
+                if counter.is_null() {
+                    continue;
+                }
+                let mut buf_size = 0u32;
+                let mut count = 0u32;
+                unsafe {
+                    let _ = get_arr(counter, PDH_FMT_DOUBLE, &mut buf_size, &mut count, std::ptr::null_mut());
+                    if buf_size > 0 && count > 0 && buf_size < 1024 * 1024 {
+                        let mut raw = vec![0u8; buf_size as usize];
+                        let items = raw.as_mut_ptr() as *mut PdhFmtCounterValueItemW;
+                        if get_arr(counter, PDH_FMT_DOUBLE, &mut buf_size, &mut count, items) == 0 {
+                            for i in 0..(count as usize) {
+                                let it = &*items.add(i);
+                                if it.c_status != 0 || !it.double_value.is_finite() || it.double_value < 0.0 {
+                                    continue;
+                                }
+                                let mbps = (it.double_value / (1024.0 * 1024.0)) as f32;
+                                let name = read_wide_z(it.sz_name);
+                                if name.eq_ignore_ascii_case("_Total") {
+                                    if is_write {
+                                        out.disk_total_write_mbps = mbps;
+                                    } else {
+                                        out.disk_total_read_mbps = mbps;
+                                    }
+                                } else if let Some(idx_str) = name.split_whitespace().next() {
+                                    if let Ok(idx) = idx_str.parse::<u32>() {
+                                        let entry = out.per_disk_rw.entry(idx).or_insert((0.0, 0.0));
+                                        if is_write {
+                                            entry.1 = mbps;
+                                        } else {
+                                            entry.0 = mbps;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Memory Pages/sec (each page = 4 KB)
+        if !self.mem_pages_counter.is_null() {
+            let mut val = PdhFmtCounterValue {
+                c_status: 0,
+                double_value: 0.0,
+            };
+            let mut ctype = 0u32;
+            if unsafe { get_val(self.mem_pages_counter, PDH_FMT_DOUBLE, &mut ctype, &mut val) } == 0
+                && val.c_status == 0
+                && val.double_value.is_finite()
+                && val.double_value >= 0.0
+            {
+                out.ram_io_mbps = ((val.double_value * 4096.0) / (1024.0 * 1024.0)) as f32;
+            }
+        }
+
+        out
     }
+}
+
+/// Pure-Win32 SMBIOS reader via `kernel32.dll` `GetSystemFirmwareTable('RSMB', 0, ...)` (<0.5 ms, NO Admin!).
+/// Extracts System/Laptop brand & model, Motherboard brand & model, BIOS, CPU socket, and every RAM stick's
+/// DDR generation, rated/active MHz, manufacturer, part number, and dual-channel hardware bandwidth.
+pub fn read_smbios_hardware() -> SmbiosHardwareInfo {
+    type FnGetSystemFirmwareTable = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> u32;
+    let w = to_wide("kernel32.dll");
+    let m = unsafe { LoadLibraryW(w.as_ptr()) };
+    if m.is_null() {
+        return SmbiosHardwareInfo::default();
+    }
+    let Some(p) = (unsafe { GetProcAddress(m, b"GetSystemFirmwareTable\0".as_ptr()) }) else {
+        return SmbiosHardwareInfo::default();
+    };
+    let get_table: FnGetSystemFirmwareTable = unsafe { std::mem::transmute(p) };
+    const RSMB_SIG: u32 = 0x5253_4D42; // 'RSMB'
+    let sz = unsafe { get_table(RSMB_SIG, 0, std::ptr::null_mut(), 0) };
+    if sz <= 8 || sz > 4 * 1024 * 1024 {
+        return SmbiosHardwareInfo::default();
+    }
+    let mut buf = vec![0u8; sz as usize];
+    let got = unsafe { get_table(RSMB_SIG, 0, buf.as_mut_ptr() as *mut c_void, sz) };
+    if got <= 8 {
+        return SmbiosHardwareInfo::default();
+    }
+    // RawSMBIOSData header is 8 bytes: Used20CallingMethod(1), Major(1), Minor(1), DmiRev(1), Length(4)
+    let table_len = u32::from_le_bytes(buf[4..8].try_into().unwrap()) as usize;
+    let end = (8 + table_len).min(got as usize);
+    parse_smbios_table(&buf[8..end])
+}
+
+/// Reads the active physical network adapter's exact Hardware Brand/Model and Link Speed (Mbps)
+/// directly via `iphlpapi.dll` `GetAdaptersAddresses` (<0.5 ms, ZERO Admin, ZERO PowerShell!).
+pub fn query_active_network_hardware(preferred_friendly: &str) -> (String, u64) {
+    // Minimal x64-exact prefix of IP_ADAPTER_ADDRESSES_LH (Windows Vista+):
+    // 0x00: Length(4), IfIndex(4)
+    // 0x08: Next(*const c_void)
+    // 0x10: AdapterName(*const u8)
+    // 0x18..0x40: 5 pointers (FirstUnicast, Anycast, Multicast, DnsServer, DnsSuffix)
+    // 0x40: Description(*const u16) -> Hardware Brand & Model!
+    // 0x48: FriendlyName(*const u16) -> e.g. "Ethernet" / "Wi-Fi"
+    // 0x50: PhysicalAddress[8], PhysicalAddressLength(4), Flags(4), Mtu(4), IfType(4), OperStatus(4)
+    // 0x6C: Ipv6IfIndex(4), ZoneIndices[16](64B -> 0xB0), FirstPrefix(8 -> 0xB8)
+    // 0xB8: TransmitLinkSpeed(u64), 0xC0: ReceiveLinkSpeed(u64)
+    #[cfg(target_pointer_width = "64")]
+    {
+        type FnGetAdaptersAddresses =
+            unsafe extern "system" fn(u32, u32, *mut c_void, *mut c_void, *mut u32) -> u32;
+        let w = to_wide("iphlpapi.dll");
+        let m = unsafe { LoadLibraryW(w.as_ptr()) };
+        if m.is_null() {
+            return (String::new(), 0);
+        }
+        let Some(p) = (unsafe { GetProcAddress(m, b"GetAdaptersAddresses\0".as_ptr()) }) else {
+            return (String::new(), 0);
+        };
+        let get_addrs: FnGetAdaptersAddresses = unsafe { std::mem::transmute(p) };
+        let mut size = 32768u32;
+        let mut buf = vec![0u8; size as usize];
+        let mut ret = unsafe {
+            get_addrs(0, 0x0010, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut size)
+        };
+        if ret == 111 /* ERROR_BUFFER_OVERFLOW */ && size > 0 && size < 4 * 1024 * 1024 {
+            buf.resize(size as usize, 0);
+            ret = unsafe {
+                get_addrs(0, 0x0010, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut size)
+            };
+        }
+        if ret != 0 {
+            return (String::new(), 0);
+        }
+
+        let pref_l = preferred_friendly.to_ascii_lowercase();
+        let mut best: Option<(i32, String, u64)> = None;
+        let mut cur = buf.as_ptr();
+        let mut guard = 0usize;
+        while !cur.is_null() && guard < 128 {
+            guard += 1;
+            unsafe {
+                let len = *(cur as *const u32) as usize;
+                let next = *(cur.add(0x08) as *const *const u8);
+                if len >= 0xC8 {
+                    let desc_ptr = *(cur.add(0x40) as *const *const u16);
+                    let friendly_ptr = *(cur.add(0x48) as *const *const u16);
+                    let if_type = *(cur.add(0x64) as *const u32);
+                    let oper_status = *(cur.add(0x68) as *const u32); // 1 = IfOperStatusUp
+                    let tx_bps = *(cur.add(0xB8) as *const u64);
+                    let rx_bps = *(cur.add(0xC0) as *const u64);
+
+                    let desc = read_wide_z(desc_ptr);
+                    let friendly = read_wide_z(friendly_ptr);
+                    let dl = desc.to_ascii_lowercase();
+                    let is_virtual = if_type == 24 /* loopback */
+                        || dl.contains("loopback")
+                        || dl.contains("virtual")
+                        || dl.contains("hyper-v")
+                        || dl.contains("vmware")
+                        || dl.contains("teredo")
+                        || dl.contains("miniport")
+                        || dl.contains("bluetooth")
+                        || dl.contains("vpn");
+
+                    if !desc.is_empty() && !is_virtual {
+                        let bps = rx_bps.max(tx_bps);
+                        let mbps = if bps < 10_000_000_000_000 { bps / 1_000_000 } else { 0 };
+                        let mut score = 0i32;
+                        if oper_status == 1 {
+                            score += 100;
+                        }
+                        if !pref_l.is_empty()
+                            && (friendly.to_ascii_lowercase() == pref_l
+                                || dl.contains(&pref_l)
+                                || pref_l.contains(&friendly.to_ascii_lowercase()))
+                        {
+                            score += 50;
+                        }
+                        if if_type == 6 /* Ethernet */ || if_type == 71 /* Wi-Fi */ {
+                            score += 20;
+                        }
+                        if mbps > 0 {
+                            score += 10;
+                        }
+                        if best.as_ref().map_or(true, |(bs, _, _)| score > *bs) {
+                            best = Some((score, desc, mbps));
+                        }
+                    }
+                }
+                cur = next;
+            }
+        }
+        if let Some((_, desc, mbps)) = best {
+            return (desc, mbps);
+        }
+    }
+    (String::new(), 0)
 }
 
 impl Drop for PdhThermalReader {

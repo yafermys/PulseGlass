@@ -1,8 +1,8 @@
-# babbs Hardware Monitor (`v2.2.2` — Rust Edition)
+# babbs Hardware Monitor (`v2.2.3` — Rust Edition)
 
-> Formerly **PulseGlass** — now renamed to **`babbs`** starting from `v2.2.2`!
+> Formerly **PulseGlass** — now **`babbs`**!
 
-A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full standard desktop application, pure OSD summary strip, customizable theme & animated background studio, and system utility rewritten from scratch in **Rust** (`egui`/`eframe`) for **Windows** and **Linux**.
+A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full standard desktop application, ultra-compact OSD summary strip, customizable theme & animated background studio, and system utility rewritten from scratch in **Rust** (`egui`/`eframe`) for **Windows** and **Linux**.
 
 ---
 
@@ -11,13 +11,13 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full s
 ### Standard Desktop Application Window (`Pencere` Mode — Native OS Window + Left Sidebar Navigation)
 ![Desktop Application Window](Assets/screenshots/desktop-window.png)
 
-### Compact Widget & Summary Strip (Customizable Hotkey, default `Ctrl + Enter`)
+### Compact Widget & Ultra-Compact Summary Strip (Customizable Hotkey, default `Ctrl + Enter`)
 | Compact Widget | Summary Strip (Pure OSD) |
 | :---: | :---: |
 | ![Compact Widget](Assets/screenshots/compact-widget.png) | ![Summary Strip](Assets/screenshots/summary-strip.png) |
 
-### Detailed Dashboard & Hardware Details
-| Overview | Hardware Details (NVMe M.2, GPU, PawnIO) |
+### Detailed Dashboard & Complete Hardware Specifications
+| Overview (RAM DDR/MHz + Live SSD R/W) | Hardware Details (All Brands/Models, RAM DDR/MHz, SSD R/W) |
 | :---: | :---: |
 | ![Detailed Overview](Assets/screenshots/detailed-overview.png) | ![Hardware Details](Assets/screenshots/hardware.png) |
 
@@ -31,18 +31,18 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full s
 
 ---
 
-## ✨ What's New in `v2.2.2`
+## ✨ What's New in `v2.2.3`
 
-- **New Application Name — `babbs`:**
-  - Renamed across the entire UI, desktop window title, Windows/Linux installers, Start Menu / Installed Apps registration, and package formats — with automatic seamless settings migration from previous `PulseGlass` installations.
-  - Added build-timestamp detection in the built-in updater so same-version re-releases also appear automatically in the **Updates** tab.
-- **True Standard Desktop Application Format (`Pencere` Mode — Like Chrome, Discord & Windows Settings):**
-  - **Authentic Desktop Layout:** Modern **Left Navigation Sidebar (`224 px`) + Right Main Content Pane** with crisp custom vector icons, active left accent indicator, Windows 11 Settings-style page title headers, and a bottom-docked live vitals strip (`CPU • GPU • RAM • Temp`) + mode controls.
-  - **Normal Desktop Window Behavior:** Opens **centered on the active monitor** (`1120 × 720`, resizable down to `820 × 520`), uses **normal desktop Z-order by default (`Always on Top` OFF)** so it switches cleanly behind/in front of browsers, Discord, and other apps just like any standard application (with an optional `Üstte` pin toggle inside the sidebar if needed).
-  - **Native OS Window Chrome:** Full dark-mode Windows titlebar (`DwmSetWindowAttribute` dark mode + rounded corners + theme-matched caption & border colors), native Minimize / Maximize / Windows 11 Snap Layouts / Close buttons, and Taskbar / Alt+Tab integration.
-  - **Optional Desktop Startup Mode:** Choose in **Settings** (`Açılış Görünümü`) whether `babbs` launches directly as a **Standard Desktop Window** or as a **Compact Floating Widget**.
-- **Fullscreen Mode (`F11` / `Esc`), Summary OSD Outline & Custom Units (`°C`/`°F`/`K`, `MB/s`/`Mbps`/`KB/s`, `GB`/`MB`):**
-  - 8-direction customizable text outline color, optional background pill, live measurement unit switching, live update spinner feedback, and broad Intel / AMD Ryzen (`Zen 1–5` SMN via PawnIO) / NVIDIA / Radeon / iGPU hardware compatibility.
+- **Full RAM Hardware Telemetry (DDR Generation, Rated & Active MHz, Bandwidth & Per-Stick Brand/Model):**
+  - Pure native SMBIOS Type 17 parsing (`GetSystemFirmwareTable` on Windows / DMI on Linux, `< 0.5 ms`, zero Admin, zero PowerShell!) displaying exact **DDR generation** (`DDR3` / `DDR4` / `DDR5` / `LPDDR4` / `LPDDR5`), **rated & active MHz**, **populated/total slots**, **theoretical hardware peak bandwidth (`GB/s`)**, **live memory usage & live page I/O (`MB/s`)**, and **every physical RAM stick's Brand & Part Number** (with JEDEC manufacturer decoding).
+- **SSD Hardware Max Read/Write Speed vs Live Read/Write Usage:**
+  - Displays each drive's **Brand & Model** (including direct NVMe Identify Controller detection), **interface/PCIe link spec**, **hardware max sequential Read/Write speeds (`MB/s`)**, and **real-time current Read/Write throughput** (via English PDH counters on Windows / `/proc/diskstats` on Linux — live at all times, zero lag!).
+- **Complete Brand & Model Discovery for Every Hardware Component:**
+  - Dedicated **System / Laptop Brand & Model**, **Motherboard Brand & Model**, **BIOS Vendor & Version**, **CPU Socket & Full Model**, **Discrete & Integrated GPU Models**, **Per-Stick RAM Brand/Part Numbers**, **Physical SSD/HDD Models**, and **Active Network Adapter Brand/Model + Hardware Link Speed (`Gbps`/`Mbps`)**.
+- **Ultra-Compact, Zero-Jitter Fixed Summary OSD:**
+  - Stripped excess whitespace, margins, and bulky separators (`·` compact format) to make the Summary OSD as small and clean as possible while locking to an exact fixed worst-case envelope — zero clipping/overflow and zero box resizing when digits change from `0%` to `100%`!
+- **Standard Desktop Application Window (`Pencere`), `babbs` Rebrand & Multi-Distro Support:**
+  - True Windows 11 Settings / Discord-style left navigation sidebar + centered normal-Z-order native dark-titlebar window, optional desktop startup mode, customizable units, and seamless settings migration from `PulseGlass`.
 
 ---
 
@@ -56,10 +56,10 @@ A blazing-fast, ultra-lightweight, glassmorphic desktop hardware monitor, full s
 
 ### Linux
 Download the package for your distribution from [**Releases**](https://github.com/yafermys/PulseGlass/releases):
-- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./babbs_2.2.2_amd64.deb`
-- **Fedora / RHEL / openSUSE:** `sudo dnf install ./babbs-2.2.2-1.x86_64.rpm`
-- **Universal AppImage:** `chmod +x babbs-2.2.2-x86_64.AppImage && ./babbs-2.2.2-x86_64.AppImage`
-- **Arch / Universal Tarball:** Extract `babbs-2.2.2-linux-x86_64.tar.gz` and run `./babbs` (or `./install.sh` to add to your desktop menu)
+- **Ubuntu / Debian / Mint / Pop!_OS:** `sudo apt install ./babbs_2.2.3_amd64.deb`
+- **Fedora / RHEL / openSUSE:** `sudo dnf install ./babbs-2.2.3-1.x86_64.rpm`
+- **Universal AppImage:** `chmod +x babbs-2.2.3-x86_64.AppImage && ./babbs-2.2.3-x86_64.AppImage`
+- **Arch / Universal Tarball:** Extract `babbs-2.2.3-linux-x86_64.tar.gz` and run `./babbs` (or `./install.sh` to add to your desktop menu)
 - **Standalone Portable Binary:** `chmod +x babbs-linux-x86_64 && ./babbs-linux-x86_64`
 
 ### Build from Source (Windows & Linux)

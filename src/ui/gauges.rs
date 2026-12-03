@@ -105,9 +105,10 @@ pub fn measure_osd_text_size(ui: &egui::Ui, template_text: &str, font_size: f32)
     let galley = ui
         .painter()
         .layout_no_wrap(template_text.to_string(), font, Color32::WHITE);
+    // Ultra-compact fixed envelope: just enough for 8-direction outline (3px each side) with ZERO dead space!
     Vec2::new(
-        (galley.size().x + 26.0).ceil().max(150.0),
-        (galley.size().y + 14.0).ceil().max(26.0),
+        (galley.size().x + 8.0).ceil().max(52.0),
+        (galley.size().y + 4.0).ceil().max(18.0),
     )
 }
 
@@ -123,13 +124,19 @@ pub fn draw_shadowed_osd_text(
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), font.clone(), color);
-    let natural = galley.size() + Vec2::new(14.0, 10.0);
+    let natural = Vec2::new((galley.size().x + 8.0).ceil(), (galley.size().y + 4.0).ceil());
     let size = match fixed_box {
         Some(fb) => Vec2::new(fb.x.max(natural.x), fb.y.max(natural.y)),
         None => natural,
     };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    let pos = rect.min + Vec2::new(7.0, ((rect.height() - galley.size().y) * 0.5).max(2.0));
+    // Center text inside the fixed envelope so changing digit widths NEVER leave a lopsided gap
+    // and NEVER cause the OSD box/pill to grow or shrink!
+    let pos = rect.min
+        + Vec2::new(
+            ((rect.width() - galley.size().x) * 0.5).max(3.0),
+            ((rect.height() - galley.size().y) * 0.5).max(1.5),
+        );
     let painter = ui.painter();
 
     // Crisp 8-direction full text outline/border with customizable color so every glyph pops cleanly
