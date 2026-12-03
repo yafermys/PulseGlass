@@ -121,7 +121,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("babbs Hardware Monitor")
+        .with_title("babbs")
         .with_inner_size([520.0, 294.0])
         .with_min_inner_size([120.0, 24.0])
         .with_resizable(false)
@@ -140,7 +140,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "babbs Hardware Monitor",
+        "babbs",
         options,
         Box::new(|cc| Ok(Box::new(ui::PulseGlassApp::new(cc)))),
     )

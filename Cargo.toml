@@ -1,6 +1,6 @@
 [package]
 name = "babbs"
-version = "2.2.4"
+version = "2.2.5"
 edition = "2021"
 authors = ["yafermys", "misutesu-desu"]
 description = "Lightweight glassmorphic hardware monitor, OSD overlay strip, and system utility for Windows & Linux"

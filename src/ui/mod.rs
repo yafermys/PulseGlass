@@ -771,7 +771,7 @@ impl PulseGlassApp {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 FindWindowW, GetCursorPos, GetWindowRect,
             };
-            let title: Vec<u16> = "babbs Hardware Monitor\0".encode_utf16().collect();
+            let title: Vec<u16> = "babbs\0".encode_utf16().collect();
             unsafe {
                 let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
                 if !hwnd.is_null() {
@@ -862,7 +862,7 @@ impl PulseGlassApp {
                 FindWindowW, GetWindowRect, IsIconic, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE,
                 SWP_NOZORDER,
             };
-            let title: Vec<u16> = "babbs Hardware Monitor\0".encode_utf16().collect();
+            let title: Vec<u16> = "babbs\0".encode_utf16().collect();
             unsafe {
                 let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
                 if hwnd.is_null() || IsIconic(hwnd) != 0 {
@@ -1114,7 +1114,7 @@ impl PulseGlassApp {
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(520.0, 34.0)));
                 }
                 #[cfg(windows)]
-                apply_win32_z_order("babbs Hardware Monitor", true, false, bring_front);
+                apply_win32_z_order("babbs", true, false, bring_front);
             }
             ViewMode::CompactWidget => {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
@@ -1137,7 +1137,7 @@ impl PulseGlassApp {
                 }
                 #[cfg(windows)]
                 apply_win32_z_order(
-                    "babbs Hardware Monitor",
+                    "babbs",
                     self.settings.topmost,
                     self.settings.desktop_pinned,
                     bring_front,
@@ -1159,7 +1159,7 @@ impl PulseGlassApp {
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(cap_size(680.0, 580.0)));
                 #[cfg(windows)]
                 apply_win32_z_order(
-                    "babbs Hardware Monitor",
+                    "babbs",
                     self.settings.topmost,
                     self.settings.desktop_pinned,
                     bring_front,
@@ -1194,7 +1194,7 @@ impl PulseGlassApp {
                 #[cfg(windows)]
                 {
                     apply_win32_z_order(
-                        "babbs Hardware Monitor",
+                        "babbs",
                         self.window_topmost,
                         false,
                         bring_front,
@@ -1208,7 +1208,7 @@ impl PulseGlassApp {
                             (sec.b() as u16 / 3) as u8,
                         );
                         apply_win32_dark_titlebar(
-                            "babbs Hardware Monitor",
+                            "babbs",
                             titlebar_bg,
                             self.text_base_color(),
                             border_col,
@@ -1220,7 +1220,7 @@ impl PulseGlassApp {
         self.clamp_pending_frames = if self.mode == ViewMode::FullWindow { 0 } else { 6 };
         #[cfg(windows)]
         {
-            let _ = apply_win32_window_icon("babbs Hardware Monitor");
+            let _ = apply_win32_window_icon("babbs");
         }
     }
 
@@ -1539,7 +1539,7 @@ impl eframe::App for PulseGlassApp {
         // Apply Win32 executable resource icon to HWND (Taskbar, Alt+Tab, Window frame)
         #[cfg(windows)]
         if !self.win_icon_applied && self.frame_count <= 20 {
-            if apply_win32_window_icon("babbs Hardware Monitor") {
+            if apply_win32_window_icon("babbs") {
                 self.win_icon_applied = true;
             }
         }
@@ -1595,7 +1595,7 @@ impl eframe::App for PulseGlassApp {
             }
             if self.window_needs_center && self.dwm_sync_frames <= 4 {
                 self.window_needs_center = false;
-                center_win32_window_on_monitor("babbs Hardware Monitor");
+                center_win32_window_on_monitor("babbs");
             }
             let titlebar_bg = self.desktop_chrome_color();
             let sec = self.secondary_color();
@@ -1605,12 +1605,12 @@ impl eframe::App for PulseGlassApp {
                 (sec.b() as u16 / 3) as u8,
             );
             apply_win32_dark_titlebar(
-                "babbs Hardware Monitor",
+                "babbs",
                 titlebar_bg,
                 self.text_base_color(),
                 border_col,
             );
-            let _ = apply_win32_window_icon("babbs Hardware Monitor");
+            let _ = apply_win32_window_icon("babbs");
         }
 
         // F11 toggles Fullscreen; Esc exits Fullscreen when not capturing a hotkey
@@ -1633,7 +1633,7 @@ impl eframe::App for PulseGlassApp {
                     self.settings.topmost && !self.settings.desktop_pinned
                 }
             };
-            apply_win32_z_order("babbs Hardware Monitor", want_top, false, true);
+            apply_win32_z_order("babbs", want_top, false, true);
             ctx.request_repaint();
         } else {
             let want_top = match self.mode {
@@ -1648,7 +1648,7 @@ impl eframe::App for PulseGlassApp {
                 && self.last_topmost_enforce.elapsed() >= Duration::from_millis(900)
             {
                 self.last_topmost_enforce = Instant::now();
-                enforce_win32_topmost_if_needed("babbs Hardware Monitor");
+                enforce_win32_topmost_if_needed("babbs");
             }
         }
 

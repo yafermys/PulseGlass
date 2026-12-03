@@ -265,7 +265,7 @@ pub fn set_autostart_for_exe(exe: &Path, enabled: bool) -> Result<(), String> {
         if enabled {
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=babbs Hardware Monitor\nExec=\"{}\"\nIcon=babbs\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=babbs\nExec=\"{}\"\nIcon=babbs\nX-GNOME-Autostart-enabled=true\n",
                 exe.display()
             );
             fs::write(&file, content).map_err(|e| e.to_string())?;
@@ -386,6 +386,10 @@ pub fn migrate_legacy_install_or_sync() -> bool {
                 if cur_ver != APP_VERSION {
                     let _ = key.set_value("DisplayVersion", &APP_VERSION);
                 }
+                let cur_name: String = key.get_value("DisplayName").unwrap_or_default();
+                if cur_name != "babbs" {
+                    let _ = key.set_value("DisplayName", &"babbs");
+                }
                 let _ = root.delete_subkey_all(
                     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass",
                 );
@@ -481,7 +485,7 @@ fn create_windows_shortcut(lnk_path: &Path, target: &Path, workdir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let ps = format!(
-        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'babbs Hardware Monitor'; $s.Save()",
+        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'babbs'; $s.Save()",
         lnk_path.display().to_string().replace('\'', "''"),
         target.display().to_string().replace('\'', "''"),
         workdir.display().to_string().replace('\'', "''"),
@@ -532,7 +536,7 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
 
     let exe_str = target_exe.display().to_string();
     let dir_str = install_dir.display().to_string();
-    let _ = key.set_value("DisplayName", &"babbs Hardware Monitor");
+    let _ = key.set_value("DisplayName", &"babbs");
     let _ = key.set_value("DisplayVersion", &APP_VERSION);
     let _ = key.set_value("Publisher", &"yafermys");
     let _ = key.set_value("DisplayIcon", &format!("{},0", exe_str));
@@ -679,7 +683,7 @@ fn install_linux(source_exe: &Path, en: bool) -> Result<String, String> {
 
     let _ = fs::remove_file(app_dir.join("pulseglass.desktop"));
     let desktop_entry = format!(
-        "[Desktop Entry]\nType=Application\nName=babbs Hardware Monitor\nComment=Lightweight glassmorphic hardware monitor & OSD overlay\nExec=\"{}\"\nIcon=babbs\nCategories=System;Monitor;Utility;\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=babbs\nComment=Lightweight glassmorphic hardware monitor & OSD overlay\nExec=\"{}\"\nIcon=babbs\nCategories=System;Monitor;Utility;\nTerminal=false\n",
         target_bin.display()
     );
     fs::write(app_dir.join("babbs.desktop"), desktop_entry).map_err(|e| e.to_string())?;
