@@ -410,7 +410,7 @@ fn load_app_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
         .into_rgba8();
     let (w, h) = img.dimensions();
     let color_image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.into_raw());
-    Some(ctx.load_texture("pulseglass_app_icon", color_image, egui::TextureOptions::LINEAR))
+    Some(ctx.load_texture("babbs_app_icon", color_image, egui::TextureOptions::LINEAR))
 }
 
 #[cfg(windows)]
@@ -771,7 +771,7 @@ impl PulseGlassApp {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
                 FindWindowW, GetCursorPos, GetWindowRect,
             };
-            let title: Vec<u16> = "PulseGlass Hardware Monitor\0".encode_utf16().collect();
+            let title: Vec<u16> = "babbs Hardware Monitor\0".encode_utf16().collect();
             unsafe {
                 let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
                 if !hwnd.is_null() {
@@ -862,7 +862,7 @@ impl PulseGlassApp {
                 FindWindowW, GetWindowRect, IsIconic, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE,
                 SWP_NOZORDER,
             };
-            let title: Vec<u16> = "PulseGlass Hardware Monitor\0".encode_utf16().collect();
+            let title: Vec<u16> = "babbs Hardware Monitor\0".encode_utf16().collect();
             unsafe {
                 let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
                 if hwnd.is_null() || IsIconic(hwnd) != 0 {
@@ -994,7 +994,7 @@ impl PulseGlassApp {
         }
         let ctx_bg = ctx.clone();
         std::thread::Builder::new()
-            .name("pulseglass-pawnio-setup".to_string())
+            .name("babbs-pawnio-setup".to_string())
             .spawn(move || {
                 let res = match install_pawnio_driver(en) {
                     Ok(m) => m,
@@ -1114,7 +1114,7 @@ impl PulseGlassApp {
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(520.0, 34.0)));
                 }
                 #[cfg(windows)]
-                apply_win32_z_order("PulseGlass Hardware Monitor", true, false, bring_front);
+                apply_win32_z_order("babbs Hardware Monitor", true, false, bring_front);
             }
             ViewMode::CompactWidget => {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
@@ -1137,7 +1137,7 @@ impl PulseGlassApp {
                 }
                 #[cfg(windows)]
                 apply_win32_z_order(
-                    "PulseGlass Hardware Monitor",
+                    "babbs Hardware Monitor",
                     self.settings.topmost,
                     self.settings.desktop_pinned,
                     bring_front,
@@ -1159,7 +1159,7 @@ impl PulseGlassApp {
                 ctx.send_viewport_cmd(ViewportCommand::InnerSize(cap_size(680.0, 580.0)));
                 #[cfg(windows)]
                 apply_win32_z_order(
-                    "PulseGlass Hardware Monitor",
+                    "babbs Hardware Monitor",
                     self.settings.topmost,
                     self.settings.desktop_pinned,
                     bring_front,
@@ -1194,7 +1194,7 @@ impl PulseGlassApp {
                 #[cfg(windows)]
                 {
                     apply_win32_z_order(
-                        "PulseGlass Hardware Monitor",
+                        "babbs Hardware Monitor",
                         self.window_topmost,
                         false,
                         bring_front,
@@ -1208,7 +1208,7 @@ impl PulseGlassApp {
                             (sec.b() as u16 / 3) as u8,
                         );
                         apply_win32_dark_titlebar(
-                            "PulseGlass Hardware Monitor",
+                            "babbs Hardware Monitor",
                             titlebar_bg,
                             self.text_base_color(),
                             border_col,
@@ -1220,7 +1220,7 @@ impl PulseGlassApp {
         self.clamp_pending_frames = if self.mode == ViewMode::FullWindow { 0 } else { 6 };
         #[cfg(windows)]
         {
-            let _ = apply_win32_window_icon("PulseGlass Hardware Monitor");
+            let _ = apply_win32_window_icon("babbs Hardware Monitor");
         }
     }
 
@@ -1235,7 +1235,7 @@ impl PulseGlassApp {
         let ctx_bg = ctx.clone();
 
         std::thread::Builder::new()
-            .name("pulseglass-updater".to_string())
+            .name("babbs-updater".to_string())
             .spawn(move || {
                 // Phase 1: Fast GitHub Release check (<1s) — show PulseGlass status right away
                 let mut r = check_app_update_only(en);
@@ -1532,7 +1532,7 @@ impl eframe::App for PulseGlassApp {
         // Apply Win32 executable resource icon to HWND (Taskbar, Alt+Tab, Window frame)
         #[cfg(windows)]
         if !self.win_icon_applied && self.frame_count <= 20 {
-            if apply_win32_window_icon("PulseGlass Hardware Monitor") {
+            if apply_win32_window_icon("babbs Hardware Monitor") {
                 self.win_icon_applied = true;
             }
         }
@@ -1588,7 +1588,7 @@ impl eframe::App for PulseGlassApp {
             }
             if self.window_needs_center && self.dwm_sync_frames <= 4 {
                 self.window_needs_center = false;
-                center_win32_window_on_monitor("PulseGlass Hardware Monitor");
+                center_win32_window_on_monitor("babbs Hardware Monitor");
             }
             let titlebar_bg = self.desktop_chrome_color();
             let sec = self.secondary_color();
@@ -1598,12 +1598,12 @@ impl eframe::App for PulseGlassApp {
                 (sec.b() as u16 / 3) as u8,
             );
             apply_win32_dark_titlebar(
-                "PulseGlass Hardware Monitor",
+                "babbs Hardware Monitor",
                 titlebar_bg,
                 self.text_base_color(),
                 border_col,
             );
-            let _ = apply_win32_window_icon("PulseGlass Hardware Monitor");
+            let _ = apply_win32_window_icon("babbs Hardware Monitor");
         }
 
         // F11 toggles Fullscreen; Esc exits Fullscreen when not capturing a hotkey
@@ -1626,7 +1626,7 @@ impl eframe::App for PulseGlassApp {
                     self.settings.topmost && !self.settings.desktop_pinned
                 }
             };
-            apply_win32_z_order("PulseGlass Hardware Monitor", want_top, false, true);
+            apply_win32_z_order("babbs Hardware Monitor", want_top, false, true);
             ctx.request_repaint();
         } else {
             let want_top = match self.mode {
@@ -1641,7 +1641,7 @@ impl eframe::App for PulseGlassApp {
                 && self.last_topmost_enforce.elapsed() >= Duration::from_millis(900)
             {
                 self.last_topmost_enforce = Instant::now();
-                enforce_win32_topmost_if_needed("PulseGlass Hardware Monitor");
+                enforce_win32_topmost_if_needed("babbs Hardware Monitor");
             }
         }
 
@@ -2000,7 +2000,7 @@ impl eframe::App for PulseGlassApp {
 
                     let title_resp = ui.add(
                         egui::Label::new(
-                            RichText::new("PulseGlass")
+                            RichText::new("babbs")
                                 .strong()
                                 .size(13.5)
                                 .color(Color32::from_rgb(255, 241, 235)),
@@ -2264,7 +2264,7 @@ impl PulseGlassApp {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(
-                            RichText::new("PulseGlass")
+                            RichText::new("babbs")
                                 .strong()
                                 .size(15.0)
                                 .color(text_col),
@@ -2565,8 +2565,8 @@ impl PulseGlassApp {
                     DetailTab::Updates => (
                         tr.t("Güncellemeler", "Updates"),
                         tr.t(
-                            "PulseGlass sürüm denetimi ve işletim sistemi güncellemeleri",
-                            "PulseGlass version check and operating system updates",
+                            "babbs sürüm denetimi ve işletim sistemi güncellemeleri",
+                            "babbs version check and operating system updates",
                         ),
                     ),
                 };
@@ -4637,7 +4637,7 @@ impl PulseGlassApp {
         if let Some(res) = res_opt {
             glass_card(ui, secondary, |ui| {
                 ui.label(
-                    RichText::new(format!("PulseGlass v{} ({})", APP_VERSION, res.checked_at))
+                    RichText::new(format!("babbs v{} ({})", APP_VERSION, res.checked_at))
                         .strong()
                         .color(secondary),
                 );
@@ -4647,8 +4647,8 @@ impl PulseGlassApp {
                         tr.t("Şu anda güncelleme yapılıyor...", "Updating right now...")
                     } else {
                         tr.t(
-                            "Onayla ve PulseGlass Güncellemesini Kur",
-                            "Confirm & Install PulseGlass Update",
+                            "Onayla ve babbs Güncellemesini Kur",
+                            "Confirm & Install babbs Update",
                         )
                     };
                     if ui
@@ -4662,8 +4662,8 @@ impl PulseGlassApp {
                         if let Ok(mut g) = self.update_action_msg.write() {
                             *g = tr
                                 .t(
-                                    "Şu anda PulseGlass güncellemesi indiriliyor ve kuruluyor, lütfen bekleyin...",
-                                    "Downloading & installing PulseGlass update right now, please wait...",
+                                    "Şu anda babbs güncellemesi indiriliyor ve kuruluyor, lütfen bekleyin...",
+                                    "Downloading & installing babbs update right now, please wait...",
                                 )
                                 .to_string();
                         }

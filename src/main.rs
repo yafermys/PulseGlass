@@ -31,7 +31,7 @@ fn acquire_single_instance_mutex() -> Option<isize> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = OsStr::new("PulseGlass_SingleInstance_Mutex_V2")
+    let name: Vec<u16> = OsStr::new("babbs_SingleInstance_Mutex_V2")
         .encode_wide()
         .chain(Some(0))
         .collect();
@@ -67,8 +67,8 @@ fn main() -> eframe::Result<()> {
         let res = installer::install_current_to_system(true, false);
         #[cfg(windows)]
         match res {
-            Ok(msg) => show_windows_message("PulseGlass Kurulum", &msg),
-            Err(err) => show_windows_message("PulseGlass Hata", &err),
+            Ok(msg) => show_windows_message("babbs Kurulum", &msg),
+            Err(err) => show_windows_message("babbs Hata", &err),
         }
         #[cfg(not(windows))]
         match res {
@@ -82,8 +82,8 @@ fn main() -> eframe::Result<()> {
         let res = installer::uninstall_from_system(false);
         #[cfg(windows)]
         match res {
-            Ok(msg) => show_windows_message("PulseGlass Kaldırma", &msg),
-            Err(err) => show_windows_message("PulseGlass Hata", &err),
+            Ok(msg) => show_windows_message("babbs Kaldırma", &msg),
+            Err(err) => show_windows_message("babbs Hata", &err),
         }
         #[cfg(not(windows))]
         match res {
@@ -105,8 +105,8 @@ fn main() -> eframe::Result<()> {
             Some(h) => h,
             None => {
                 show_windows_message(
-                    "PulseGlass",
-                    "PulseGlass zaten çalışıyor! (Ayarlı kısayol ile Özet Modunu açıp kapatabilirsiniz.)",
+                    "babbs",
+                    "babbs zaten çalışıyor! (Ayarlı kısayol ile Özet Modunu açıp kapatabilirsiniz.)",
                 );
                 return Ok(());
             }
@@ -114,7 +114,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("PulseGlass Hardware Monitor")
+        .with_title("babbs Hardware Monitor")
         .with_inner_size([520.0, 294.0])
         .with_min_inner_size([120.0, 24.0])
         .with_resizable(false)
@@ -133,7 +133,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "PulseGlass Hardware Monitor",
+        "babbs Hardware Monitor",
         options,
         Box::new(|cc| Ok(Box::new(ui::PulseGlassApp::new(cc)))),
     )

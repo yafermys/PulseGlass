@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN_SRC="${1:-./target/release/PulseGlass}"
-if [ ! -f "$BIN_SRC" ] && [ -f "./pulseglass" ]; then
-    BIN_SRC="./pulseglass"
+BIN_SRC="${1:-./target/release/babbs}"
+if [ ! -f "$BIN_SRC" ] && [ -f "./babbs" ]; then
+    BIN_SRC="./babbs"
 fi
 if [ ! -f "$BIN_SRC" ]; then
-    echo "Binary not found at $BIN_SRC. Build first with: cargo build --release --bin PulseGlass"
+    echo "Binary not found at $BIN_SRC. Build first with: cargo build --release --bin babbs"
     exit 1
 fi
 
 "$BIN_SRC" --install
-echo "PulseGlass installed to ~/.local/bin/pulseglass and added to your desktop application menu."
+echo "babbs installed to ~/.local/bin/babbs and added to your desktop application menu."

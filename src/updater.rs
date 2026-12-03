@@ -12,6 +12,7 @@ const GITHUB_LATEST_API: &str = "https://api.github.com/repos/yafermys/PulseGlas
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
     tag_name: Option<String>,
+    published_at: Option<String>,
     body: Option<String>,
     assets: Option<Vec<GitHubAsset>>,
 }
@@ -20,6 +21,7 @@ struct GitHubRelease {
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    updated_at: Option<String>,
 }
 
 fn build_http_agent() -> Result<ureq::Agent, String> {
@@ -76,7 +78,7 @@ pub fn check_all_updates(en: bool) -> UpdateCheckResult {
 pub fn select_release_asset_url(assets: &[(&str, &str)], is_windows: bool) -> Option<String> {
     if is_windows {
         // Prefer exact portable executable name, never Setup or non-exe
-        for preferred in ["pulseglass.exe", "pulseglasswidget.exe"] {
+        for preferred in ["babbs.exe", "pulseglass.exe", "pulseglasswidget.exe"] {
             if let Some((_, url)) = assets
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case(preferred))
@@ -94,11 +96,20 @@ pub fn select_release_asset_url(assets: &[(&str, &str)], is_windows: bool) -> Op
         None
     } else {
         // Linux binary asset
-        if let Some((_, url)) = assets.iter().find(|(name, _)| {
-            let l = name.to_ascii_lowercase();
-            l == "pulseglass-linux-x86_64" || l == "pulseglass-linux" || l == "pulseglass"
-        }) {
-            return Some((*url).to_string());
+        for preferred in [
+            "babbs-linux-x86_64",
+            "babbs-linux",
+            "babbs",
+            "pulseglass-linux-x86_64",
+            "pulseglass-linux",
+            "pulseglass",
+        ] {
+            if let Some((_, url)) = assets
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(preferred))
+            {
+                return Some((*url).to_string());
+            }
         }
         None
     }
@@ -135,6 +146,41 @@ fn parse_version(v: &str) -> (u32, u32, u32) {
     )
 }
 
+fn parse_rfc3339_unix(ts: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(ts.trim())
+        .ok()
+        .and_then(|dt| u64::try_from(dt.timestamp()).ok())
+}
+
+fn current_build_unix() -> u64 {
+    option_env!("APP_BUILD_UNIX")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+/// Returns `(update_available, is_same_version_rebuild)`.
+/// Detects BOTH higher semver tags AND same-version re-releases uploaded >15 min after this build.
+pub fn is_newer_release(
+    latest_tag: &str,
+    current_ver: &str,
+    remote_updated_unix: Option<u64>,
+    build_unix: u64,
+) -> (bool, bool) {
+    let lv = parse_version(latest_tag);
+    let cv = parse_version(current_ver);
+    if lv > cv {
+        return (true, false);
+    }
+    if lv == cv && build_unix > 0 {
+        if let Some(rem) = remote_updated_unix {
+            if rem > build_unix.saturating_add(900) {
+                return (true, true);
+            }
+        }
+    }
+    (false, false)
+}
+
 fn check_app_update(res: &mut UpdateCheckResult, en: bool) {
     let agent = match build_http_agent() {
         Ok(a) => a,
@@ -150,7 +196,7 @@ fn check_app_update(res: &mut UpdateCheckResult, en: bool) {
 
     let resp = agent
         .get(GITHUB_LATEST_API)
-        .set("User-Agent", &format!("PulseGlass/{}", APP_VERSION))
+        .set("User-Agent", &format!("babbs/{}", APP_VERSION))
         .set("Accept", "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(10))
         .call();
@@ -169,13 +215,36 @@ fn check_app_update(res: &mut UpdateCheckResult, en: bool) {
                     .collect();
 
                 let is_win = cfg!(windows);
+                let mut selected_updated_unix: Option<u64> = None;
                 if let Some(url) = select_release_asset_url(&asset_refs, is_win) {
+                    if let Some(matched) = assets_vec.iter().find(|a| a.browser_download_url == url) {
+                        selected_updated_unix = matched
+                            .updated_at
+                            .as_deref()
+                            .and_then(parse_rfc3339_unix);
+                    }
                     res.app_download_url = url;
                 }
+                let remote_unix = selected_updated_unix
+                    .or_else(|| rel.published_at.as_deref().and_then(parse_rfc3339_unix));
+                let (avail, same_ver_rebuild) =
+                    is_newer_release(&latest, APP_VERSION, remote_unix, current_build_unix());
 
-                if parse_version(&latest) > parse_version(APP_VERSION) {
+                if avail {
                     res.app_update_available = true;
-                    res.app_status_msg = if en {
+                    res.app_status_msg = if same_ver_rebuild {
+                        if en {
+                            format!(
+                                "Updated build available for v{} (re-released package)",
+                                res.app_latest_version
+                            )
+                        } else {
+                            format!(
+                                "v{} için güncel paket mevcut (yenilenmiş sürüm)",
+                                res.app_latest_version
+                            )
+                        }
+                    } else if en {
                         format!(
                             "New version available: v{} (current: v{})",
                             res.app_latest_version, APP_VERSION
@@ -188,9 +257,9 @@ fn check_app_update(res: &mut UpdateCheckResult, en: bool) {
                     };
                 } else {
                     res.app_status_msg = if en {
-                        format!("PulseGlass is up to date (v{}).", APP_VERSION)
+                        format!("babbs is up to date (v{}).", APP_VERSION)
                     } else {
-                        format!("PulseGlass güncel (v{}).", APP_VERSION)
+                        format!("babbs güncel (v{}).", APP_VERSION)
                     };
                 }
             }
@@ -223,15 +292,15 @@ pub fn download_and_apply_app_update(download_url: &str, en: bool) -> Result<Str
 
     let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let new_exe = std::env::temp_dir().join(if cfg!(windows) {
-        "PulseGlass.new.exe"
+        "babbs.new.exe"
     } else {
-        "pulseglass.new"
+        "babbs.new"
     });
 
     let agent = build_http_agent()?;
     let resp = agent
         .get(download_url)
-        .set("User-Agent", &format!("PulseGlass/{}", APP_VERSION))
+        .set("User-Agent", &format!("babbs/{}", APP_VERSION))
         .timeout(std::time::Duration::from_secs(60))
         .call()
         .map_err(|e| format!("Download failed: {}", e))?;
@@ -255,7 +324,7 @@ pub fn download_and_apply_app_update(download_url: &str, en: bool) -> Result<Str
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let cmd_path = std::env::temp_dir().join("pulseglass_update.cmd");
+        let cmd_path = std::env::temp_dir().join("babbs_update.cmd");
         let script = format!(
             "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nmove /y \"{}\" \"{}\"\r\nstart \"\" \"{}\"\r\ndel \"%~f0\"\r\n",
             new_exe.display(),
@@ -283,9 +352,9 @@ pub fn download_and_apply_app_update(download_url: &str, en: bool) -> Result<Str
     }
 
     Ok(if en {
-        "Update downloaded! Restarting PulseGlass...".to_string()
+        "Update downloaded! Restarting babbs...".to_string()
     } else {
-        "Güncelleme indirildi! PulseGlass yeniden başlatılıyor...".to_string()
+        "Güncelleme indirildi! babbs yeniden başlatılıyor...".to_string()
     })
 }
 
@@ -514,13 +583,25 @@ mod tests {
         assert_eq!(select_release_asset_url(&zip_only, true), None);
 
         let with_exe = vec![
-            ("PulseGlass-Setup-v2.0.0.exe", "https://example.com/setup.exe"),
-            ("PulseGlass.exe", "https://example.com/PulseGlass.exe"),
+            ("babbs-Setup.exe", "https://example.com/setup.exe"),
+            ("babbs.exe", "https://example.com/babbs.exe"),
         ];
         assert_eq!(
             select_release_asset_url(&with_exe, true).as_deref(),
-            Some("https://example.com/PulseGlass.exe")
+            Some("https://example.com/babbs.exe")
         );
+        let linux_assets = vec![
+            ("babbs_2.2.2_amd64.deb", "https://example.com/babbs.deb"),
+            ("babbs-linux-x86_64", "https://example.com/babbs-linux-x86_64"),
+        ];
+        assert_eq!(
+            select_release_asset_url(&linux_assets, false).as_deref(),
+            Some("https://example.com/babbs-linux-x86_64")
+        );
+        // Same-version re-release detection via timestamp
+        assert_eq!(is_newer_release("v2.2.2", "2.2.2", Some(2000), 500), (true, true));
+        assert_eq!(is_newer_release("v2.2.2", "2.2.2", Some(1000), 500), (false, false));
+        assert_eq!(is_newer_release("v2.2.3", "2.2.2", Some(1000), 500), (true, false));
     }
 
     #[test]

@@ -403,7 +403,7 @@ impl HotkeyManager {
             let shared_bg = Arc::clone(&shared);
             let tid_bg = Arc::clone(&thread_id);
             std::thread::Builder::new()
-                .name("pulseglass-hotkeys".to_string())
+                .name("babbs-hotkeys".to_string())
                 .spawn(move || unsafe {
                     use std::sync::atomic::Ordering;
                     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -509,7 +509,7 @@ impl HotkeyManager {
         {
             let shared_bg = Arc::clone(&shared);
             std::thread::Builder::new()
-                .name("pulseglass-hotkeys".to_string())
+                .name("babbs-hotkeys".to_string())
                 .spawn(move || {
                     use global_hotkey::hotkey::{HotKey, Modifiers};
                     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};

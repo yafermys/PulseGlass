@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 #[cfg(feature = "embed-app")]
-const EMBEDDED_APP: &[u8] = include_bytes!("../target/release/PulseGlass.exe");
+const EMBEDDED_APP: &[u8] = include_bytes!("../target/release/babbs.exe");
 
 fn load_icon() -> Option<Arc<egui::IconData>> {
     let bytes = include_bytes!("../Assets/app.png");
@@ -68,7 +68,7 @@ fn apply_win32_window_icon(window_title: &str) -> bool {
 fn locate_or_extract_payload() -> Result<PathBuf, String> {
     #[cfg(feature = "embed-app")]
     {
-        let out = std::env::temp_dir().join("PulseGlass_Setup_Payload.exe");
+        let out = std::env::temp_dir().join("babbs_Setup_Payload.exe");
         fs::write(&out, EMBEDDED_APP).map_err(|e| format!("Payload extract error: {}", e))?;
         return Ok(out);
     }
@@ -77,14 +77,14 @@ fn locate_or_extract_payload() -> Result<PathBuf, String> {
         let cur = std::env::current_exe().map_err(|e| e.to_string())?;
         let dir = cur.parent().ok_or("No parent dir")?;
         let sibling = dir.join(if cfg!(windows) {
-            "PulseGlass.exe"
+            "babbs.exe"
         } else {
-            "PulseGlass"
+            "babbs"
         });
         if sibling.exists() {
             Ok(sibling)
         } else {
-            Err("PulseGlass.exe not found next to Setup.".to_string())
+            Err("babbs.exe not found next to Setup.".to_string())
         }
     }
 }
@@ -122,7 +122,7 @@ impl eframe::App for SetupApp {
         self.frame_count = self.frame_count.saturating_add(1);
         #[cfg(windows)]
         if !self.win_icon_applied && self.frame_count <= 20 {
-            if apply_win32_window_icon("PulseGlass Setup") {
+            if apply_win32_window_icon("babbs Setup") {
                 self.win_icon_applied = true;
             }
         }
@@ -142,7 +142,7 @@ impl eframe::App for SetupApp {
                         );
                     }
                     ui.label(
-                        RichText::new(format!("PulseGlass v{} Kurulum / Setup", installer::APP_VERSION))
+                        RichText::new(format!("babbs v{} Kurulum / Setup", installer::APP_VERSION))
                             .strong()
                             .size(18.0)
                             .color(primary),
@@ -160,9 +160,9 @@ impl eframe::App for SetupApp {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(if self.en {
-                        "Choose how you want to use PulseGlass: install it into Windows Installed Apps & Start Menu, or extract/run in Portable mode."
+                        "Choose how you want to use babbs: install it into Windows Installed Apps & Start Menu, or extract/run in Portable mode."
                     } else {
-                        "PulseGlass'ı nasıl kullanmak istediğinizi seçin: Windows Uygulamalar listesine & Başlat Menüsüne kurabilir veya Taşınabilir (Portable) olarak çalıştırabilirsiniz."
+                        "babbs'ı nasıl kullanmak istediğinizi seçin: Windows Uygulamalar listesine & Başlat Menüsüne kurabilir veya Taşınabilir (Portable) olarak çalıştırabilirsiniz."
                     })
                     .size(12.0)
                     .color(Color32::from_rgb(220, 225, 235)),
@@ -185,7 +185,7 @@ impl eframe::App for SetupApp {
                         );
                         ui.checkbox(
                             &mut self.launch_after,
-                            if self.en { "Launch PulseGlass after installation" } else { "Kurulumdan sonra PulseGlass'ı başlat" },
+                            if self.en { "Launch babbs after installation" } else { "Kurulumdan sonra babbs'ı başlat" },
                         );
                     });
 
@@ -219,10 +219,10 @@ impl eframe::App for SetupApp {
                                 if self.launch_after {
                                     #[cfg(windows)]
                                     {
-                                        let pf = PathBuf::from(r"C:\Program Files\PulseGlass\PulseGlass.exe");
+                                        let pf = PathBuf::from(r"C:\Program Files\babbs\babbs.exe");
                                         let local = dirs::data_local_dir()
                                             .unwrap_or_default()
-                                            .join(r"Programs\PulseGlass\PulseGlass.exe");
+                                            .join(r"Programs\babbs\babbs.exe");
                                         let target = if pf.exists() { pf } else { local };
                                         let _ = Command::new(target).spawn();
                                     }
@@ -253,9 +253,9 @@ impl eframe::App for SetupApp {
                                     .and_then(|p| p.parent().map(|d| d.to_path_buf()))
                                     .unwrap_or_else(|| PathBuf::from("."));
                                 let dest = dest_dir.join(if cfg!(windows) {
-                                    "PulseGlass.exe"
+                                    "babbs.exe"
                                 } else {
-                                    "pulseglass"
+                                    "babbs"
                                 });
                                 let res = if src.canonicalize().ok() != dest.canonicalize().ok() {
                                     fs::copy(&src, &dest).map(|_| ())
@@ -300,7 +300,7 @@ impl eframe::App for SetupApp {
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("PulseGlass Setup")
+        .with_title("babbs Setup")
         .with_inner_size([460.0, 290.0])
         .with_resizable(false);
     if let Some(icon) = load_icon() {
@@ -311,7 +311,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "PulseGlass Setup",
+        "babbs Setup",
         options,
         Box::new(|cc| {
             let mut fonts = egui::FontDefinitions::default();

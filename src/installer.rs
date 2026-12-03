@@ -55,7 +55,7 @@ pub fn install_pawnio_driver(en: bool) -> Result<String, String> {
 
         let resp = agent
             .get(PAWNIO_URL)
-            .set("User-Agent", &format!("PulseGlass/{}", APP_VERSION))
+            .set("User-Agent", &format!("babbs/{}", APP_VERSION))
             .timeout(std::time::Duration::from_secs(45))
             .call()
             .map_err(|e| {
@@ -66,7 +66,7 @@ pub fn install_pawnio_driver(en: bool) -> Result<String, String> {
                 }
             })?;
 
-        let tmp_exe = std::env::temp_dir().join("PawnIO_setup_pulseglass.exe");
+        let tmp_exe = std::env::temp_dir().join("PawnIO_setup_babbs.exe");
         {
             let mut reader = resp.into_reader();
             let mut out = fs::File::create(&tmp_exe).map_err(|e| e.to_string())?;
@@ -177,17 +177,24 @@ pub fn is_system_installed() -> bool {
     {
         use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
         use winreg::RegKey;
-        let sub = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass";
-        RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(sub).is_ok()
-            || RegKey::predef(HKEY_CURRENT_USER).open_subkey(sub).is_ok()
+        for sub in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\babbs",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass",
+        ] {
+            if RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(sub).is_ok()
+                || RegKey::predef(HKEY_CURRENT_USER).open_subkey(sub).is_ok()
+            {
+                return true;
+            }
+        }
+        false
     }
     #[cfg(target_os = "linux")]
     {
-        let desktop = dirs::data_local_dir()
+        let apps = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from(".local/share"))
-            .join("applications")
-            .join("pulseglass.desktop");
-        desktop.exists()
+            .join("applications");
+        apps.join("babbs.desktop").exists() || apps.join("pulseglass.desktop").exists()
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -202,18 +209,18 @@ pub fn is_autostart_enabled() -> bool {
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         if let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
-            let v: Result<String, _> = key.get_value("PulseGlass");
-            return v.is_ok();
+            let v1: Result<String, _> = key.get_value("babbs");
+            let v2: Result<String, _> = key.get_value("PulseGlass");
+            return v1.is_ok() || v2.is_ok();
         }
         false
     }
     #[cfg(target_os = "linux")]
     {
-        let p = dirs::config_dir()
+        let dir = dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from(".config"))
-            .join("autostart")
-            .join("pulseglass.desktop");
-        p.exists()
+            .join("autostart");
+        dir.join("babbs.desktop").exists() || dir.join("pulseglass.desktop").exists()
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -232,9 +239,12 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_WRITE)
             .map_err(|e| e.to_string())?;
         if enabled {
-            key.set_value("PulseGlass", &format!("\"{}\"", exe.display()))
+            let _ = key.delete_value("PulseGlass");
+            let _ = key.delete_value("PulseGlassWidget");
+            key.set_value("babbs", &format!("\"{}\"", exe.display()))
                 .map_err(|e| e.to_string())?;
         } else {
+            let _ = key.delete_value("babbs");
             let _ = key.delete_value("PulseGlass");
             let _ = key.delete_value("PulseGlassWidget");
         }
@@ -245,11 +255,13 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         let dir = dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from(".config"))
             .join("autostart");
-        let file = dir.join("pulseglass.desktop");
+        let file = dir.join("babbs.desktop");
+        let legacy = dir.join("pulseglass.desktop");
+        let _ = fs::remove_file(&legacy);
         if enabled {
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=PulseGlass Hardware Monitor\nExec=\"{}\"\nIcon=pulseglass\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=babbs Hardware Monitor\nExec=\"{}\"\nIcon=babbs\nX-GNOME-Autostart-enabled=true\n",
                 exe.display()
             );
             fs::write(&file, content).map_err(|e| e.to_string())?;
@@ -322,7 +334,7 @@ fn create_windows_shortcut(lnk_path: &Path, target: &Path, workdir: &Path) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let ps = format!(
-        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'PulseGlass Hardware Monitor'; $s.Save()",
+        "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'babbs Hardware Monitor'; $s.Save()",
         lnk_path.display().to_string().replace('\'', "''"),
         target.display().to_string().replace('\'', "''"),
         workdir.display().to_string().replace('\'', "''"),
@@ -341,16 +353,16 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
 
     let admin = is_process_elevated();
     let install_dir = if admin {
-        PathBuf::from(r"C:\Program Files\PulseGlass")
+        PathBuf::from(r"C:\Program Files\babbs")
     } else {
         dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Programs")
-            .join("PulseGlass")
+            .join("babbs")
     };
 
     fs::create_dir_all(&install_dir).map_err(|e| format!("Dir error: {}", e))?;
-    let target_exe = install_dir.join("PulseGlass.exe");
+    let target_exe = install_dir.join("babbs.exe");
 
     if source_exe.canonicalize().ok() != target_exe.canonicalize().ok() {
         fs::copy(source_exe, &target_exe).map_err(|e| format!("Copy error: {}", e))?;
@@ -360,19 +372,20 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
         .map(|m| (m.len() / 1024).max(1) as u32)
         .unwrap_or(5000);
 
-    // Register in Windows Installed Apps (Ayarlar -> Uygulamalar)
+    // Register in Windows Installed Apps (Ayarlar -> Uygulamalar) and clean legacy PulseGlass entry
     let root = if admin {
         RegKey::predef(HKEY_LOCAL_MACHINE)
     } else {
         RegKey::predef(HKEY_CURRENT_USER)
     };
+    let _ = root.delete_subkey_all(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass");
     let (key, _) = root
-        .create_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass")
+        .create_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\babbs")
         .map_err(|e| format!("Registry error: {}", e))?;
 
     let exe_str = target_exe.display().to_string();
     let dir_str = install_dir.display().to_string();
-    let _ = key.set_value("DisplayName", &"PulseGlass Hardware Monitor");
+    let _ = key.set_value("DisplayName", &"babbs Hardware Monitor");
     let _ = key.set_value("DisplayVersion", &APP_VERSION);
     let _ = key.set_value("Publisher", &"yafermys");
     let _ = key.set_value("DisplayIcon", &format!("{},0", exe_str));
@@ -384,7 +397,7 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
     let _ = key.set_value("NoModify", &1u32);
     let _ = key.set_value("NoRepair", &1u32);
 
-    // Start Menu shortcut
+    // Start Menu shortcut (and clean legacy PulseGlass shortcut if present)
     let start_menu = if admin {
         PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs")
     } else {
@@ -393,11 +406,13 @@ fn install_windows(source_exe: &Path, create_desktop: bool, en: bool) -> Result<
             .join(r"Microsoft\Windows\Start Menu\Programs")
     };
     let _ = fs::create_dir_all(&start_menu);
-    create_windows_shortcut(&start_menu.join("PulseGlass.lnk"), &target_exe, &install_dir);
+    let _ = fs::remove_file(start_menu.join("PulseGlass.lnk"));
+    create_windows_shortcut(&start_menu.join("babbs.lnk"), &target_exe, &install_dir);
 
     if create_desktop {
         if let Some(desktop) = dirs::desktop_dir() {
-            create_windows_shortcut(&desktop.join("PulseGlass.lnk"), &target_exe, &install_dir);
+            let _ = fs::remove_file(desktop.join("PulseGlass.lnk"));
+            create_windows_shortcut(&desktop.join("babbs.lnk"), &target_exe, &install_dir);
         }
     }
 
@@ -425,32 +440,39 @@ fn uninstall_windows(en: bool) -> Result<String, String> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
-    let sub = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass";
     let mut install_dir: Option<PathBuf> = None;
 
     for root in [
         RegKey::predef(HKEY_LOCAL_MACHINE),
         RegKey::predef(HKEY_CURRENT_USER),
     ] {
-        if let Ok(key) = root.open_subkey(sub) {
-            if let Ok(loc) = key.get_value::<String, _>("InstallLocation") {
-                install_dir = Some(PathBuf::from(loc));
+        for sub in [
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\babbs",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PulseGlass",
+        ] {
+            if let Ok(key) = root.open_subkey(sub) {
+                if let Ok(loc) = key.get_value::<String, _>("InstallLocation") {
+                    install_dir = Some(PathBuf::from(loc));
+                }
             }
+            let _ = root.delete_subkey_all(sub);
         }
-        let _ = root.delete_subkey_all(sub);
     }
 
     let _ = set_autostart(false);
 
-    // Remove Start Menu & Desktop shortcuts
+    // Remove Start Menu & Desktop shortcuts (both babbs & legacy PulseGlass)
     let candidates = [
+        PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\babbs.lnk"),
         PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\PulseGlass.lnk"),
         dirs::data_dir()
             .unwrap_or_default()
-            .join(r"Microsoft\Windows\Start Menu\Programs\PulseGlass.lnk"),
-        dirs::desktop_dir()
+            .join(r"Microsoft\Windows\Start Menu\Programs\babbs.lnk"),
+        dirs::data_dir()
             .unwrap_or_default()
-            .join("PulseGlass.lnk"),
+            .join(r"Microsoft\Windows\Start Menu\Programs\PulseGlass.lnk"),
+        dirs::desktop_dir().unwrap_or_default().join("babbs.lnk"),
+        dirs::desktop_dir().unwrap_or_default().join("PulseGlass.lnk"),
     ];
     for c in &candidates {
         if c.exists() {
@@ -462,7 +484,7 @@ fn uninstall_windows(en: bool) -> Result<String, String> {
     if let Some(dir) = install_dir {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let cmd_path = std::env::temp_dir().join("pulseglass_uninstall.cmd");
+        let cmd_path = std::env::temp_dir().join("babbs_uninstall.cmd");
         let script = format!(
             "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nrmdir /s /q \"{}\"\r\ndel \"%~f0\"\r\n",
             dir.display()
@@ -476,9 +498,9 @@ fn uninstall_windows(en: bool) -> Result<String, String> {
     }
 
     Ok(if en {
-        "PulseGlass has been uninstalled from Windows Apps & Start Menu.".to_string()
+        "babbs has been uninstalled from Windows Apps & Start Menu.".to_string()
     } else {
-        "PulseGlass, Windows Uygulamalar listesinden ve Başlat menüsünden kaldırıldı.".to_string()
+        "babbs, Windows Uygulamalar listesinden ve Başlat menüsünden kaldırıldı.".to_string()
     })
 }
 
@@ -495,7 +517,7 @@ fn install_linux(source_exe: &Path, en: bool) -> Result<String, String> {
     fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&icon_dir).map_err(|e| e.to_string())?;
 
-    let target_bin = bin_dir.join("pulseglass");
+    let target_bin = bin_dir.join("babbs");
     if source_exe.canonicalize().ok() != target_bin.canonicalize().ok() {
         fs::copy(source_exe, &target_bin).map_err(|e| e.to_string())?;
         let mut perms = fs::metadata(&target_bin)
@@ -506,13 +528,14 @@ fn install_linux(source_exe: &Path, en: bool) -> Result<String, String> {
     }
 
     let icon_bytes = include_bytes!("../Assets/app.png");
-    let _ = fs::write(icon_dir.join("pulseglass.png"), icon_bytes);
+    let _ = fs::write(icon_dir.join("babbs.png"), icon_bytes);
 
+    let _ = fs::remove_file(app_dir.join("pulseglass.desktop"));
     let desktop_entry = format!(
-        "[Desktop Entry]\nType=Application\nName=PulseGlass Hardware Monitor\nComment=Lightweight glassmorphic hardware monitor & OSD overlay\nExec=\"{}\"\nIcon=pulseglass\nCategories=System;Monitor;Utility;\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=babbs Hardware Monitor\nComment=Lightweight glassmorphic hardware monitor & OSD overlay\nExec=\"{}\"\nIcon=babbs\nCategories=System;Monitor;Utility;\nTerminal=false\n",
         target_bin.display()
     );
-    fs::write(app_dir.join("pulseglass.desktop"), desktop_entry).map_err(|e| e.to_string())?;
+    fs::write(app_dir.join("babbs.desktop"), desktop_entry).map_err(|e| e.to_string())?;
 
     Ok(if en {
         format!(
@@ -530,13 +553,15 @@ fn install_linux(source_exe: &Path, en: bool) -> Result<String, String> {
 #[cfg(target_os = "linux")]
 fn uninstall_linux(en: bool) -> Result<String, String> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    let _ = fs::remove_file(home.join(".local/bin/pulseglass"));
-    let _ = fs::remove_file(home.join(".local/share/applications/pulseglass.desktop"));
-    let _ = fs::remove_file(home.join(".local/share/icons/hicolor/256x256/apps/pulseglass.png"));
+    for name in ["babbs", "pulseglass"] {
+        let _ = fs::remove_file(home.join(format!(".local/bin/{}", name)));
+        let _ = fs::remove_file(home.join(format!(".local/share/applications/{}.desktop", name)));
+        let _ = fs::remove_file(home.join(format!(".local/share/icons/hicolor/256x256/apps/{}.png", name)));
+    }
     let _ = set_autostart(false);
     Ok(if en {
-        "PulseGlass has been uninstalled.".to_string()
+        "babbs has been uninstalled.".to_string()
     } else {
-        "PulseGlass sistemden kaldırıldı.".to_string()
+        "babbs sistemden kaldırıldı.".to_string()
     })
 }

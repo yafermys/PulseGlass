@@ -464,7 +464,7 @@ impl BackgroundMediaPlayer {
     }
 
     fn load_video_ffmpeg(&mut self, ctx: &egui::Context, path: &Path, tag: &str, en: bool) -> bool {
-        let out_dir = std::env::temp_dir().join(format!("pulseglass_vid_{}", tag));
+        let out_dir = std::env::temp_dir().join(format!("babbs_vid_{}", tag));
         let _ = std::fs::remove_dir_all(&out_dir);
         let _ = std::fs::create_dir_all(&out_dir);
         let pattern = out_dir.join("f_%03d.jpg");

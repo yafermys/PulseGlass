@@ -122,7 +122,10 @@ pub fn is_portable_mode() -> bool {
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            if dir.join("portable.flag").exists() || dir.join("pulseglass.json").exists() {
+            if dir.join("portable.flag").exists()
+                || dir.join("babbs.json").exists()
+                || dir.join("pulseglass.json").exists()
+            {
                 return true;
             }
         }
@@ -134,12 +137,21 @@ pub fn config_path() -> PathBuf {
     if is_portable_mode() {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                return dir.join("pulseglass.json");
+                return dir.join("babbs.json");
             }
         }
     }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("PulseGlass").join("settings.json")
+    base.join("babbs").join("settings.json")
+}
+
+fn legacy_config_path() -> Option<PathBuf> {
+    if is_portable_mode() {
+        return std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("pulseglass.json")));
+    }
+    dirs::config_dir().map(|b| b.join("PulseGlass").join("settings.json"))
 }
 
 pub fn load_settings() -> AppSettings {
@@ -148,6 +160,16 @@ pub fn load_settings() -> AppSettings {
         let clean = text.trim_start_matches('\u{FEFF}');
         if let Ok(s) = serde_json::from_str::<AppSettings>(clean) {
             return s;
+        }
+    }
+    // Seamless settings migration from previous PulseGlass config folder
+    if let Some(old_path) = legacy_config_path() {
+        if let Ok(text) = fs::read_to_string(&old_path) {
+            let clean = text.trim_start_matches('\u{FEFF}');
+            if let Ok(s) = serde_json::from_str::<AppSettings>(clean) {
+                save_settings(&s);
+                return s;
+            }
         }
     }
     AppSettings::default()

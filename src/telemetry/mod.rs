@@ -46,7 +46,7 @@ impl TelemetryHandle {
         let stop_bg = Arc::clone(&stop);
 
         std::thread::Builder::new()
-            .name("pulseglass-telemetry".to_string())
+            .name("babbs-telemetry".to_string())
             .spawn(move || {
                 run_worker(snap_bg, ref_bg, inc_bg, grp_bg, thr_bg, stop_bg, ctx);
             })

@@ -2284,7 +2284,7 @@ const DXGKRNL_PROVIDER_GUID: GUID = GUID {
     data4: [0x99, 0x20, 0x87, 0xC9, 0x82, 0x77, 0xBA, 0x9D],
 };
 
-const ETW_SESSION_NAME: &str = "PulseGlass_FPS_Session";
+const ETW_SESSION_NAME: &str = "babbs_FPS_Session";
 
 #[repr(C)]
 struct TracePropertiesBuf {
@@ -2571,7 +2571,7 @@ impl EtwFpsMonitor {
 
             let th_val = trace_handle.Value;
             std::thread::Builder::new()
-                .name("pulseglass-etw-fps".to_string())
+                .name("babbs-etw-fps".to_string())
                 .spawn(move || {
                     let handles = [PROCESSTRACE_HANDLE { Value: th_val }];
                     let _ = ProcessTrace(handles.as_ptr(), 1, std::ptr::null(), std::ptr::null());

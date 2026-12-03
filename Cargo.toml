@@ -1,5 +1,5 @@
 [package]
-name = "pulseglass"
+name = "babbs"
 version = "2.2.2"
 edition = "2021"
 authors = ["yafermys", "misutesu-desu"]
@@ -13,11 +13,11 @@ no-admin-manifest = []
 embed-app = []
 
 [[bin]]
-name = "PulseGlass"
+name = "babbs"
 path = "src/main.rs"
 
 [[bin]]
-name = "PulseGlass-Setup"
+name = "babbs-Setup"
 path = "src/setup_main.rs"
 
 [dependencies]

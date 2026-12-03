@@ -14,18 +14,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build PulseGlass (Portable)
-        run: cargo build --release --bin PulseGlass
-      - name: Build PulseGlass-Setup (Standalone Installer)
-        run: cargo build --release --bin PulseGlass-Setup --features embed-app
+      - name: Build babbs (Portable)
+        run: cargo build --release --bin babbs
+      - name: Build babbs-Setup (Standalone Installer)
+        run: cargo build --release --bin babbs-Setup --features embed-app
       - name: Run unit tests
-        run: cargo test --bin PulseGlass
+        run: cargo test --bin babbs
       - uses: actions/upload-artifact@v4
         with:
-          name: pulseglass-windows-x64
+          name: babbs-windows-x64
           path: |
-            target/release/PulseGlass.exe
-            target/release/PulseGlass-Setup.exe
+            target/release/babbs.exe
+            target/release/babbs-Setup.exe
 
   build-linux:
     runs-on: ubuntu-latest
@@ -36,10 +36,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev libgtk-3-dev rpm file fuse libfuse2
-      - name: Build PulseGlass (Linux x86_64)
-        run: cargo build --release --bin PulseGlass
+      - name: Build babbs (Linux x86_64)
+        run: cargo build --release --bin babbs
       - name: Run unit tests
-        run: cargo test --bin PulseGlass
+        run: cargo test --bin babbs
       - name: Package Linux Formats (.deb, .rpm, .tar.gz, .AppImage, portable)
         run: |
           set -euo pipefail
@@ -47,27 +47,27 @@ jobs:
           mkdir -p dist
 
           # 1. Universal Portable Binary
-          cp target/release/PulseGlass dist/pulseglass-linux-x86_64
-          chmod +x dist/pulseglass-linux-x86_64
+          cp target/release/babbs dist/babbs-linux-x86_64
+          chmod +x dist/babbs-linux-x86_64
 
           # 2. Debian / Ubuntu (.deb)
-          DEB_DIR="pkg_deb/pulseglass_${VER}_amd64"
+          DEB_DIR="pkg_deb/babbs_${VER}_amd64"
           mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications" "$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
-          cp target/release/PulseGlass "$DEB_DIR/usr/bin/pulseglass"
-          chmod 755 "$DEB_DIR/usr/bin/pulseglass"
-          cp Assets/app.png "$DEB_DIR/usr/share/icons/hicolor/256x256/apps/pulseglass.png"
-          cat > "$DEB_DIR/usr/share/applications/pulseglass.desktop" <<'EOF'
+          cp target/release/babbs "$DEB_DIR/usr/bin/babbs"
+          chmod 755 "$DEB_DIR/usr/bin/babbs"
+          cp Assets/app.png "$DEB_DIR/usr/share/icons/hicolor/256x256/apps/babbs.png"
+          cat > "$DEB_DIR/usr/share/applications/babbs.desktop" <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=PulseGlass Hardware Monitor
+          Name=babbs Hardware Monitor
           Comment=Lightweight glassmorphic hardware monitor & OSD overlay
-          Exec=/usr/bin/pulseglass
-          Icon=pulseglass
+          Exec=/usr/bin/babbs
+          Icon=babbs
           Categories=System;Monitor;Utility;
           Terminal=false
           EOF
           cat > "$DEB_DIR/DEBIAN/control" <<EOF
-          Package: pulseglass
+          Package: babbs
           Version: ${VER}
           Section: utils
           Priority: optional
@@ -76,13 +76,13 @@ jobs:
           Maintainer: yafermys <https://github.com/yafermys/PulseGlass>
           Description: Lightweight glassmorphic hardware monitor, OSD strip & system utility
           EOF
-          dpkg-deb --build --root-owner-group "$DEB_DIR" "dist/pulseglass_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "$DEB_DIR" "dist/babbs_${VER}_amd64.deb"
 
           # 3. Fedora / RHEL / openSUSE (.rpm)
           RPM_TOP="$PWD/rpmbuild"
           mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          cat > "$RPM_TOP/SPECS/pulseglass.spec" <<EOF
-          Name:           pulseglass
+          cat > "$RPM_TOP/SPECS/babbs.spec" <<EOF
+          Name:           babbs
           Version:        ${VER}
           Release:        1%{?dist}
           Summary:        Lightweight glassmorphic hardware monitor & OSD overlay
@@ -91,75 +91,75 @@ jobs:
           %global debug_package %{nil}
 
           %description
-          PulseGlass is an ultra-lightweight Rust hardware monitor, pure OSD summary strip, and themeable desktop utility.
+          babbs is an ultra-lightweight Rust hardware monitor, pure OSD summary strip, and themeable desktop utility.
 
           %install
           mkdir -p %{buildroot}/usr/bin
           mkdir -p %{buildroot}/usr/share/applications
           mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
-          install -m 0755 $PWD/target/release/PulseGlass %{buildroot}/usr/bin/pulseglass
-          install -m 0644 $PWD/Assets/app.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/pulseglass.png
-          cat > %{buildroot}/usr/share/applications/pulseglass.desktop <<'DESK'
+          install -m 0755 $PWD/target/release/babbs %{buildroot}/usr/bin/babbs
+          install -m 0644 $PWD/Assets/app.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/babbs.png
+          cat > %{buildroot}/usr/share/applications/babbs.desktop <<'DESK'
           [Desktop Entry]
           Type=Application
-          Name=PulseGlass Hardware Monitor
+          Name=babbs Hardware Monitor
           Comment=Lightweight glassmorphic hardware monitor & OSD overlay
-          Exec=/usr/bin/pulseglass
-          Icon=pulseglass
+          Exec=/usr/bin/babbs
+          Icon=babbs
           Categories=System;Monitor;Utility;
           Terminal=false
           DESK
 
           %files
-          /usr/bin/pulseglass
-          /usr/share/applications/pulseglass.desktop
-          /usr/share/icons/hicolor/256x256/apps/pulseglass.png
+          /usr/bin/babbs
+          /usr/share/applications/babbs.desktop
+          /usr/share/icons/hicolor/256x256/apps/babbs.png
           EOF
-          rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/pulseglass.spec"
-          cp "$RPM_TOP"/RPMS/x86_64/pulseglass-*.rpm "dist/pulseglass-${VER}-1.x86_64.rpm"
+          rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/babbs.spec"
+          cp "$RPM_TOP"/RPMS/x86_64/babbs-*.rpm "dist/babbs-${VER}-1.x86_64.rpm"
 
           # 4. Universal Tarball (.tar.gz — Arch / Manjaro / Gentoo / Any Distro)
-          TAR_DIR="pulseglass-${VER}-linux-x86_64"
+          TAR_DIR="babbs-${VER}-linux-x86_64"
           mkdir -p "$TAR_DIR"
-          cp target/release/PulseGlass "$TAR_DIR/pulseglass"
-          chmod +x "$TAR_DIR/pulseglass"
-          cp Assets/app.png "$TAR_DIR/pulseglass.png"
+          cp target/release/babbs "$TAR_DIR/babbs"
+          chmod +x "$TAR_DIR/babbs"
+          cp Assets/app.png "$TAR_DIR/babbs.png"
           cat > "$TAR_DIR/install.sh" <<'EOF'
           #!/usr/bin/env bash
           set -e
           DIR="$(cd "$(dirname "$0")" && pwd)"
-          "$DIR/pulseglass" --install
+          "$DIR/babbs" --install
           EOF
           chmod +x "$TAR_DIR/install.sh"
-          tar -czf "dist/pulseglass-${VER}-linux-x86_64.tar.gz" "$TAR_DIR"
+          tar -czf "dist/babbs-${VER}-linux-x86_64.tar.gz" "$TAR_DIR"
 
           # 5. Universal AppImage (.AppImage)
-          APPDIR="PulseGlass.AppDir"
+          APPDIR="babbs.AppDir"
           mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
-          cp target/release/PulseGlass "$APPDIR/usr/bin/pulseglass"
-          chmod +x "$APPDIR/usr/bin/pulseglass"
-          cp Assets/app.png "$APPDIR/pulseglass.png"
-          cp Assets/app.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/pulseglass.png"
-          cat > "$APPDIR/pulseglass.desktop" <<'EOF'
+          cp target/release/babbs "$APPDIR/usr/bin/babbs"
+          chmod +x "$APPDIR/usr/bin/babbs"
+          cp Assets/app.png "$APPDIR/babbs.png"
+          cp Assets/app.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/babbs.png"
+          cat > "$APPDIR/babbs.desktop" <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=PulseGlass
-          Exec=pulseglass
-          Icon=pulseglass
+          Name=babbs
+          Exec=babbs
+          Icon=babbs
           Categories=System;Monitor;
           Terminal=false
           EOF
           cat > "$APPDIR/AppRun" <<'EOF'
           #!/usr/bin/env bash
           HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/pulseglass" "$@"
+          exec "$HERE/usr/bin/babbs" "$@"
           EOF
           chmod +x "$APPDIR/AppRun"
           curl -fsSL -o appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool.AppImage
-          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run "$APPDIR" "dist/PulseGlass-${VER}-x86_64.AppImage"
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run "$APPDIR" "dist/babbs-${VER}-x86_64.AppImage"
           ls -lh dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: pulseglass-linux-packages
+          name: babbs-linux-packages
           path: dist/*

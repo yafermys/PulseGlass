@@ -2,6 +2,13 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Assets/app.ico");
 
+    // Record build Unix timestamp so babbs can detect same-version re-releases in the Updates tab
+    let build_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    println!("cargo:rustc-env=APP_BUILD_UNIX={}", build_unix);
+
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
         return;
@@ -16,7 +23,7 @@ fn main() {
         ExecutionLevel::RequireAdministrator
     };
 
-    let manifest = new_manifest("PulseGlass.App")
+    let manifest = new_manifest("babbs.App")
         .supported_os(SupportedOS::Windows10..=SupportedOS::Windows10)
         .dpi_awareness(DpiAwareness::PerMonitorV2)
         .requested_execution_level(level);
@@ -39,9 +46,9 @@ fn main() {
 
     let is_msvc = target.ends_with("-windows-msvc");
     let obj_path = out_dir.join(if is_msvc {
-        "pulseglass-rsrc.obj"
+        "babbs-rsrc.obj"
     } else {
-        "pulseglass-rsrc.o"
+        "babbs-rsrc.o"
     });
     std::fs::write(&obj_path, obj_bytes).expect("unable to write Windows resource object");
 
